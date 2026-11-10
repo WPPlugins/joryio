@@ -24,6 +24,24 @@
             $('#joryio-test-connection').on('click', this.handleTestConnection);
             $(document).on('click', '.joryio-suggest-mapping', this.handleSuggestMapping);
             $(document).on('change', '.joryio-list-select', this.handleListChange);
+            $(document).on('change input', '.joryio-form-block .joryio-fixed-consent-text, .joryio-form-block .joryio-signup-subscribe, .joryio-form-block input[type=radio]', this.handleTextConsentChange);
+        },
+
+        /**
+         * Forms tab (1.6.41): a signup form shows its subscribe switch; on,
+         * its channels and its consent text (required), with a warning while
+         * the text is empty (the form then subscribes nobody). The page
+         * renders the same state on load.
+         */
+        handleTextConsentChange: function() {
+            var $block = $(this).closest('.joryio-form-block');
+            var signup = $block.find('input[type=radio][value=signup]').is(':checked');
+            var on = $block.find('.joryio-signup-subscribe').is(':checked');
+            var empty = $.trim($block.find('.joryio-fixed-consent-text').val() || '') === '';
+            $block.find('.joryio-signup-switch').prop('hidden', !signup);
+            $block.find('.joryio-subscribe-block').prop('hidden', signup && !on);
+            $block.find('.joryio-text-consent').prop('hidden', !signup);
+            $block.find('.joryio-signup-text-missing').prop('hidden', !(signup && on && empty));
         },
 
         /**

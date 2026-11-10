@@ -4,7 +4,7 @@ Tags: marketing automation, woocommerce, abandoned cart, contact form 7, element
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.40
+Stable tag: 1.6.41
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,8 +14,6 @@ Connect WordPress and WooCommerce to Joryio: page tracking, website forms, in-ap
 
 Joryio connects any WordPress site to the Joryio marketing automation platform (a hosted service - you need a Joryio account). On every site it tracks page views, sends Contact Form 7 and Elementor Pro form submissions to Joryio, and shows Joryio in-app messages and web push. With WooCommerce active it also syncs your products, orders and customers and powers abandoned cart recovery.
 
-(This plugin was called "Joryio for WooCommerce" before 1.6.2, "Joryio for WordPress" before 1.6.25 and "Joryio" before 1.6.40. It is the same plugin - same folder, settings and updates.)
-
 Nothing is sent to Joryio until you connect the plugin with your Joryio API key. What is sent, and when, is listed under "External services" below.
 
 = Key Features =
@@ -23,7 +21,7 @@ Nothing is sent to Joryio until you connect the plugin with your Joryio API key.
 On any WordPress site:
 
 * **Page tracking** - Page views and visitor activity reach Joryio through the tracking script
-* **Website forms** - Send Contact Form 7 and Elementor Pro form submissions to Joryio: the contact is created or updated, a "Form Submitted" event is recorded, and each form decides whether it subscribes the contact to a list (always, for a signup form, or only when its consent box is ticked)
+* **Website forms** - Send Contact Form 7 and Elementor Pro form submissions to Joryio: the contact is created or updated, a "Form Submitted" event is recorded, and each form decides whether it subscribes the contact (a signup form with its subscribe switch on and the consent text it shows, or only when its consent box is ticked)
 * **In-app messages and web push** - Show Joryio in-app messages (popups) on your site and let visitors subscribe to browser notifications
 
 With WooCommerce:
@@ -37,7 +35,7 @@ With WooCommerce:
 
 = How It Works =
 
-1. Install the plugin from Plugins > Add New (search for "Joryio") and activate it
+1. Install the plugin from Plugins > Add New Plugin (search for "Joryio") and activate it
 2. In your Joryio dashboard, go to Settings > Integrations > WooCommerce & WordPress and copy the server URL and API key
 3. Paste them in the plugin settings (WooCommerce > Joryio on a store, Settings > Joryio on a site without WooCommerce) and click Connect
 4. A store syncs automatically; a site without WooCommerce starts sending page tracking, forms, in-app messages and web push
@@ -61,7 +59,7 @@ This allows Joryio to associate cart data with customer profiles for personalize
 * The plugin contacts Joryio only after you connect it with your API key, and stops when you disconnect.
 * The tracking script can be turned off in the settings ("Inject Tracking Script"); in-app messages and web push have their own settings, and web push is off until you turn it on. A visitor is asked by their browser before any push notification is shown.
 * The marketing consent checkbox (checkout and registration, off until you turn it on) records what the shopper saw and chose on the order. A box ticked by default counts only after the shopper touches it, and by default the opt-in counts only when the order is placed.
-* Website forms subscribe a contact to a list only as each form is set up: always (a signup form) or only when its consent box is ticked.
+* Website forms subscribe a contact only as each form is set up: a signup form with its subscribe switch on and the consent text it shows (otherwise no subscription), or only when its consent box is ticked.
 * You are the controller of your visitors' data. Mention Joryio in your site's privacy policy and, where your visitors' law requires it, ask for cookie consent before the tracking script runs (for example with a cookie consent plugin that holds back scripts until consent is given).
 
 The storefront sets these first-party cookies: `joryio_client_id` (an anonymous visitor id, 1 year), `joryio_session` (the cart session, 30 days), `joryio_email` (an email the visitor typed, kept in their own browser, 30 days), `joryio_utm_*`, `joryio_jr_cid` and `joryio_jr_jid` (the campaign and message ids of a Joryio link they followed, 30 days), `joryio_li` (a random value telling the storefront the sign-in changed, no user data) and `joryio_pending` (a short-lived flag for add-to-cart events).
@@ -93,7 +91,7 @@ The server URL you paste when you connect. Requests go from your site's server, 
 * **When you connect, test or disconnect:** your API key, the site URL and name, the WordPress, WooCommerce and plugin versions, the site's time zone and (on a store) currency. On a store, the plugin creates a WooCommerce REST API key ("Joryio Integration", read/write) and sends it to Joryio, which uses it to read your products, orders, customers and coupons, to register its WooCommerce webhooks and to create the coupon codes your campaigns use. Disconnect deletes that key and the webhooks.
 * **When store data changes (WooCommerce):** products (name, price, images, categories, stock), orders (items, totals, payment method and status, the customer's name, email, phone and addresses, the consent the shopper gave (the wording of the box, the page and the shopper's IP address)), customers (email, name, phone, addresses, order history) and carts (contents, the shopper's email when known, the recovery link, and for a guest the anonymous visitor id from the shopper's own cookie).
 * **On storefront pages (tracking script, when it is on):** page views, product and category views, add to cart, checkout started, and the anonymous visitor id; an email address the visitor types in a form or at checkout (and the name typed with it at checkout), unless "Recognise visitors by the email they type" is off; for a signed-in customer, a signed proof of their customer id.
-* **When a website form is submitted (Contact Form 7, Elementor Pro):** the fields you map in the form's Joryio settings, the form's name and page, the consent box when the form has one, (1.6.38) the channels you chose for the form's consent, and (1.6.39) a signup form's consent text with its options. When the form's consent box is ticked, also the box's wording and the submitter's IP address, kept by Joryio as consent evidence. When the person submitting is a logged-in customer (1.6.34), a signed proof of their customer id, made for that one submission, so Joryio can let the form update that customer's own phone number. The settings page and the Elementor editor also read your Joryio lists and attribute names (names and types only, no contact data) for the form setup.
+* **When a website form is submitted (Contact Form 7, Elementor Pro):** the fields you map in the form's Joryio settings, the form's name and page, the consent box when the form has one, (1.6.38) the channels you chose for the form's consent, and (1.6.39) a signup form's consent text. When the form's consent box is ticked, or a signup form has its consent text (1.6.41), also that wording and the submitter's IP address, kept by Joryio as consent evidence. When the person submitting is a logged-in customer (1.6.34), a signed proof of their customer id, made for that one submission, so Joryio can let the form update that customer's own phone number. The settings page and the Elementor editor also read your Joryio lists and attribute names (names and types only, no contact data) for the form setup.
 * **When a shopper ticks or unticks the checkout opt-in (with "Record consent immediately"):** the box, its new value, the session's email and the shopper's IP address, kept by Joryio as consent evidence.
 * **With every request:** your plugin settings that Joryio follows or shows on your store's page: the checkout opt-in settings, "Recognise visitors by the email they type", "Track guest carts" and the abandonment time.
 
@@ -105,7 +103,7 @@ Links in the emails and messages Joryio sends (for example cart recovery and cou
 
 == Installation ==
 
-1. In WordPress, go to Plugins > Add New, search for "Joryio", click Install Now and then Activate. (Or download the zip from the Joryio dashboard - Settings > Integrations > WooCommerce & WordPress > Download Plugin - and upload it under Plugins > Add New > Upload Plugin.)
+1. In WordPress, go to Plugins > Add New Plugin, search for "Joryio", click Install Now and then Activate. (Or download the zip from the Joryio dashboard - Settings > Integrations > WooCommerce & WordPress > Download zip - and upload it under Plugins > Add New Plugin > Upload Plugin.)
 2. Go to WooCommerce > Joryio in your WordPress admin (Settings > Joryio on a site without WooCommerce)
 3. Copy the server URL and API key from your Joryio dashboard (Settings > Integrations > WooCommerce & WordPress)
 4. Paste both and click Connect
@@ -169,6 +167,15 @@ Yes, Joryio works alongside other plugins. There are no known conflicts.
 
 == Changelog ==
 
+= 1.6.41 =
+* Signup forms now need the consent text to subscribe on any channel, email included - forms without it are listed on the Joryio page. A signup form (no consent checkbox) has a new switch, off by default: "Subscribe visitors when they submit this form (no consent checkbox)" - use it only if the form shows a sentence telling visitors they agree to receive messages. Off: the form saves the contact and records the Form Submitted event but subscribes nobody. On: its channels (or its list) and, right under them, "Consent text shown on this form (required)" - the exact sentence visitors see. With the text, every selected channel, email included, is subscribed and the text recorded as the proof (form text, not a ticked box); without it nobody is subscribed. SMS, WhatsApp and Viber still need a phone field. One rule for every channel, because the text is the proof of what the visitor saw and agreed to
+* IMPORTANT for existing signup forms: the update turns the switch on for a signup form that has a consent text, or had "Also subscribe SMS / WhatsApp / Viber without a consent checkbox" on - its channels and text are kept (with that option off, its SMS, WhatsApp and Viber, which never subscribed, are taken out of its channels). A signup form with no consent text - including an email-only one that subscribed on every submission - is switched off and subscribes nobody until you turn it on and add the text. Each such form is named in an admin notice on the Plugins screen and the Joryio page, and each of its submissions is logged. A form whose switch is on but has no text gets a warning in its settings, the notice and a log line
+* The "Also subscribe SMS / WhatsApp / Viber without a consent checkbox" option (1.6.39) is gone. A signup form with a list keeps the list
+* Forms with a consent checkbox are unchanged: the ticked box is the consent and its label is the wording
+* Web SDK: the site's Web push setting is passed to the SDK (webPush), so a visitor's push permission is reported to Joryio only on a site that uses web push
+* Web SDK (in-app messages, web push): with the browser's storage blocked, the tracker's visitor id is a shared placeholder and the web SDK made up a new id of its own on every page - one empty profile per page view. It is no longer started when storage is blocked. And when the tracker starts a new visitor id (log out, another customer signs in), the running SDK is first reset (the previous person's user id, attributes, in-app state and push binding are dropped, as before), then restarted with the tracker's new id instead of keeping a random one of its own, so the two stay one visitor
+* Readme: the install steps name the dashboard's "Download zip" button and WordPress's "Add New Plugin" screen
+
 = 1.6.40 =
 * The plugin's name is now "Joryio - Marketing Automation for WooCommerce" (it was "Joryio"). It runs on any WordPress site as before, with or without WooCommerce. Nothing else changes: the same folder, settings, connection and updates
 * Website forms: a consent box's wording is cleaned with WordPress's own wp_strip_all_tags() (WordPress Plugin Check). The text recorded is the same as before
@@ -223,6 +230,9 @@ Yes, Joryio works alongside other plugins. There are no known conflicts.
 Earlier versions: see changelog.txt in the plugin folder.
 
 == Upgrade Notice ==
+
+= 1.6.41 =
+Signup forms now need the consent text to subscribe on any channel, email included - forms without it are listed on the Joryio page. A signup form with no consent text is switched off by this update: turn on "Subscribe visitors when they submit this form" and add the text.
 
 = 1.6.40 =
 The plugin is renamed "Joryio - Marketing Automation for WooCommerce". Nothing else changes - your settings and connection are kept.

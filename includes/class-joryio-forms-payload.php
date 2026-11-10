@@ -58,6 +58,9 @@ class Joryio_Forms_Payload {
      */
     const CHANNELS = array('email', 'sms', 'whatsapp', 'viber');
 
+    /** The channels that need a phone (1.6.41: the signup-rule migration). */
+    const PHONE_CHANNELS = array('sms', 'whatsapp', 'viber');
+
     /** The backend's caps (FORM_SUBMISSION_LIMITS in plugin-form-submission.dto.ts). */
     const MAX_ATTRIBUTES = 50;
     const MAX_ATTRIBUTE_KEY_LENGTH = 64;
@@ -601,12 +604,14 @@ class Joryio_Forms_Payload {
             'channels' => self::normalize_channels(isset($raw['channels']) ? $raw['channels'] : array()),
             // 1.6.38, off by default: re-subscribing someone who unsubscribed waits for an email confirmation.
             'confirm_resubscribe' => !empty($raw['confirm_resubscribe']),
-            // 1.6.39: a signup form's fixed consent text (no box), and whether
-            // it may stand in for the phone channels' wording (off by default).
+            // 1.6.41: a signup form (no box) subscribes only when this switch
+            // ("Subscribe visitors when they submit this form") is on - off by
+            // default - and only with its consent text (build()).
+            'signup_subscribe' => !empty($raw['signup_subscribe']),
+            // 1.6.39: a signup form's fixed consent text (no box).
             'fixed_consent_text' => isset($raw['fixed_consent_text']) && is_scalar($raw['fixed_consent_text']) && trim((string) $raw['fixed_consent_text']) !== ''
                 ? self::clean_consent_text($raw['fixed_consent_text'])
                 : '',
-            'text_consent_phone' => !empty($raw['text_consent_phone']),
         );
     }
 
@@ -694,6 +699,18 @@ class Joryio_Forms_Payload {
             $values
         );
         $list_id = isset($config['list_id']) ? (string) $config['list_id'] : '';
+        // 1.6.41 (owner decision): ONE rule for a signup form (no box), every
+        // channel and list alike, Email included - it subscribes only with
+        // its "Subscribe visitors when they submit this form" switch on AND
+        // the consent text it shows. Otherwise nobody is subscribed on
+        // anything (the contact is still created or updated, and the Form
+        // Submitted event recorded) - consentGiven false, so neither lists
+        // nor channels nor the IP ride along.
+        $mode = isset($config['mode']) ? $config['mode'] : self::MODE_CONSENT;
+        $fixed = $mode === self::MODE_SIGNUP ? self::clean_consent_text(isset($config['fixed_consent_text']) ? $config['fixed_consent_text'] : '') : '';
+        if ($mode === self::MODE_SIGNUP && ($fixed === '' || empty($config['signup_subscribe']))) {
+            $consent = false;
+        }
 
         $payload = array(
             'source' => (isset($a['source']) && $a['source'] === 'elementor') ? 'elementor' : 'cf7',
@@ -733,7 +750,6 @@ class Joryio_Forms_Payload {
         }
         // The wording the person agreed to: only for a TICKED consent field
         // (consent mode) - never the label of a box left unticked.
-        $mode = isset($config['mode']) ? $config['mode'] : self::MODE_CONSENT;
         if ($consent && $mode === self::MODE_CONSENT) {
             $text = self::clean_consent_text(isset($a['consent_text']) ? $a['consent_text'] : '');
             if ($text !== '') {
@@ -742,17 +758,13 @@ class Joryio_Forms_Payload {
         }
         // 1.6.39: a signup form (no box) with its fixed consent text - the
         // text the form shows, recorded as the wording and marked form_text
-        // (weaker than a ticked box: it never re-subscribes anyone, and it
-        // covers SMS / WhatsApp / Viber only with the form's option on).
+        // (weaker than a ticked box: it never re-subscribes anyone). 1.6.41:
+        // the same text covers every selected channel, SMS / WhatsApp / Viber
+        // included (textConsentForPhone - they still need a phone).
         if ($consent && $mode === self::MODE_SIGNUP) {
-            $fixed = self::clean_consent_text(isset($config['fixed_consent_text']) ? $config['fixed_consent_text'] : '');
-            if ($fixed !== '') {
-                $payload['consentText'] = $fixed;
-                $payload['consentMethod'] = 'form_text';
-                if (!empty($config['text_consent_phone'])) {
-                    $payload['textConsentForPhone'] = true;
-                }
-            }
+            $payload['consentText'] = $fixed;
+            $payload['consentMethod'] = 'form_text';
+            $payload['textConsentForPhone'] = true;
         }
         if ($email !== null) {
             $payload['email'] = $email;
@@ -954,6 +966,179 @@ class Joryio_Forms_Payload {
             }
             if (isset($element['elements']) && is_array($element['elements'])) {
                 $elements[$i]['elements'] = self::sanitize_elementor_elements($element['elements']);
+            }
+        }
+        return $elements;
+    }
+
+    /**
+     * 1.6.41: a signup form (no box) with its subscribe switch on but no
+     * consent text - it subscribes nobody on any channel (build()). Named
+     * so the plugin can say so. (Switch off is a choice, not a gap.)
+     *
+     * @param array $config normalize_config output (or the same keys)
+     * @return bool
+     */
+    public static function signup_text_missing($config) {
+        if (!is_array($config) || !isset($config['mode']) || $config['mode'] !== self::MODE_SIGNUP || empty($config['signup_subscribe'])) {
+            return false;
+        }
+        return self::clean_consent_text(isset($config['fixed_consent_text']) ? $config['fixed_consent_text'] : '') === '';
+    }
+
+    /**
+     * 1.6.41: the form widgets of an Elementor element tree that run the
+     * Joryio action as a signup form with no consent text - each as
+     * array('id' => widget id, 'name' => form name). Read on Elementor's save.
+     *
+     * @param array $elements
+     * @return array
+     */
+    public static function elementor_signup_text_gaps(array $elements) {
+        $gaps = array();
+        foreach ($elements as $element) {
+            if (!is_array($element)) {
+                continue;
+            }
+            $settings = isset($element['settings']) && is_array($element['settings']) ? $element['settings'] : null;
+            if ($settings !== null && isset($element['widgetType']) && $element['widgetType'] === 'form') {
+                $actions = isset($settings['submit_actions']) ? (array) $settings['submit_actions'] : array();
+                $config = self::elementor_signup_config($settings);
+                if (in_array('joryio', $actions, true) && self::signup_text_missing($config)) {
+                    $id = isset($element['id']) ? self::sanitize_field_id($element['id']) : '';
+                    $name = isset($settings['form_name']) && is_scalar($settings['form_name']) ? self::cut(trim((string) $settings['form_name']), self::MAX_FORM_NAME_LENGTH) : '';
+                    $gaps[] = array('id' => $id, 'name' => $name !== '' ? $name : $id);
+                }
+            }
+            if (isset($element['elements']) && is_array($element['elements'])) {
+                $gaps = array_merge($gaps, self::elementor_signup_text_gaps($element['elements']));
+            }
+        }
+        return $gaps;
+    }
+
+    /**
+     * The signup keys of an Elementor form widget's settings, as a config.
+     *
+     * @param array $settings
+     * @return array
+     */
+    public static function elementor_signup_config(array $settings) {
+        return array(
+            'mode' => isset($settings['joryio_mode']) ? $settings['joryio_mode'] : self::MODE_CONSENT,
+            'signup_subscribe' => isset($settings['joryio_signup_subscribe']) && $settings['joryio_signup_subscribe'] === 'yes',
+            'fixed_consent_text' => isset($settings['joryio_fixed_consent_text']) ? $settings['joryio_fixed_consent_text'] : '',
+        );
+    }
+
+    /**
+     * 1.6.41: the Joryio signup-form widgets of an Elementor tree with the
+     * subscribe switch OFF - array('id', 'name') each.
+     *
+     * @param array $elements
+     * @return array
+     */
+    public static function elementor_signup_off_forms(array $elements) {
+        $out = array();
+        foreach ($elements as $element) {
+            if (!is_array($element)) {
+                continue;
+            }
+            $settings = isset($element['settings']) && is_array($element['settings']) ? $element['settings'] : null;
+            if ($settings !== null && isset($element['widgetType']) && $element['widgetType'] === 'form') {
+                $actions = isset($settings['submit_actions']) ? (array) $settings['submit_actions'] : array();
+                $config = self::elementor_signup_config($settings);
+                if (in_array('joryio', $actions, true) && $config['mode'] === self::MODE_SIGNUP && !$config['signup_subscribe']) {
+                    $id = isset($element['id']) ? self::sanitize_field_id($element['id']) : '';
+                    $name = isset($settings['form_name']) && is_scalar($settings['form_name']) ? self::cut(trim((string) $settings['form_name']), self::MAX_FORM_NAME_LENGTH) : '';
+                    $out[] = array('id' => $id, 'name' => $name !== '' ? $name : $id);
+                }
+            }
+            if (isset($element['elements']) && is_array($element['elements'])) {
+                $out = array_merge($out, self::elementor_signup_off_forms($element['elements']));
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * 1.6.41, run once on the update: a saved signup form moves to the
+     * subscribe switch and the one rule. The 1.6.39 "Also subscribe SMS /
+     * WhatsApp / Viber without a consent checkbox" option is gone.
+     *  - A consent text, or the old option on: the switch is ON, the text
+     *    and the channels are kept - except that with the old option OFF,
+     *    SMS / WhatsApp / Viber (which that form never subscribed) are taken
+     *    out of a form with no list, so nobody starts getting phone
+     *    marketing on a text-only proof the merchant never turned on.
+     *  - No text and the old option off: the switch is OFF (the form used to
+     *    subscribe Email on every submission without any proof; it now
+     *    subscribes nobody - the plugin lists it in a notice until the
+     *    merchant turns it on with its text).
+     * A form with a list keeps the list.
+     *
+     * @param array $raw a stored config (Contact Form 7)
+     * @return array the same config with signup_subscribe, without text_consent_phone
+     */
+    public static function migrate_signup_config(array $raw) {
+        $signup = isset($raw['mode']) && $raw['mode'] === self::MODE_SIGNUP;
+        $list = isset($raw['list_id']) ? trim((string) $raw['list_id']) : '';
+        $toggle = !empty($raw['text_consent_phone']);
+        $text = self::clean_consent_text(isset($raw['fixed_consent_text']) ? $raw['fixed_consent_text'] : '');
+        if ($signup) {
+            $raw['signup_subscribe'] = $toggle || $text !== '';
+            if (!$toggle && $list === '' && isset($raw['channels']) && is_array($raw['channels'])) {
+                $raw['channels'] = array_values(array_diff($raw['channels'], self::PHONE_CHANNELS));
+            }
+        }
+        unset($raw['text_consent_phone']);
+        return $raw;
+    }
+
+    /**
+     * migrate_signup_config for every Joryio form widget of an Elementor
+     * element tree (joryio_mode, joryio_list, joryio_channels,
+     * joryio_fixed_consent_text, joryio_text_consent_phone ->
+     * joryio_signup_subscribe).
+     *
+     * @param array $elements
+     * @param bool $changed set to true when a widget was changed
+     * @return array
+     */
+    public static function migrate_elementor_elements(array $elements, &$changed = false) {
+        foreach ($elements as $i => $element) {
+            if (!is_array($element)) {
+                continue;
+            }
+            if (isset($element['settings']) && is_array($element['settings']) && isset($element['widgetType']) && $element['widgetType'] === 'form') {
+                $st = $element['settings'];
+                $had = array_key_exists('joryio_text_consent_phone', $st);
+                $actions = isset($st['submit_actions']) ? (array) $st['submit_actions'] : array();
+                if (in_array('joryio', $actions, true) || $had) {
+                    $m = self::migrate_signup_config(array(
+                        'mode' => isset($st['joryio_mode']) ? $st['joryio_mode'] : self::MODE_CONSENT,
+                        'list_id' => isset($st['joryio_list']) ? $st['joryio_list'] : '',
+                        'channels' => isset($st['joryio_channels']) ? $st['joryio_channels'] : array(),
+                        'fixed_consent_text' => isset($st['joryio_fixed_consent_text']) ? $st['joryio_fixed_consent_text'] : '',
+                        'text_consent_phone' => isset($st['joryio_text_consent_phone']) && $st['joryio_text_consent_phone'] === 'yes',
+                    ));
+                    $before = isset($st['joryio_channels']) ? $st['joryio_channels'] : null;
+                    if ($before !== null && is_array($before) && $m['channels'] !== array_values($before)) {
+                        $st['joryio_channels'] = $m['channels'];
+                        $changed = true;
+                    }
+                    if (!empty($m['signup_subscribe']) && (!isset($st['joryio_signup_subscribe']) || $st['joryio_signup_subscribe'] !== 'yes')) {
+                        $st['joryio_signup_subscribe'] = 'yes';
+                        $changed = true;
+                    }
+                    if ($had) {
+                        unset($st['joryio_text_consent_phone']);
+                        $changed = true;
+                    }
+                    $elements[$i]['settings'] = $st;
+                }
+            }
+            if (isset($element['elements']) && is_array($element['elements'])) {
+                $elements[$i]['elements'] = self::migrate_elementor_elements($element['elements'], $changed);
             }
         }
         return $elements;

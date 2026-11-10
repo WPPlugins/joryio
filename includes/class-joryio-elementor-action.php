@@ -29,6 +29,8 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
         'joryio_channels',
         'joryio_confirm_resubscribe',
         'joryio_fixed_consent_text',
+        'joryio_signup_subscribe',
+        // Removed in 1.6.41; still dropped from an export of an older page.
         'joryio_text_consent_phone',
     );
 
@@ -62,10 +64,30 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
             'type' => \Elementor\Controls_Manager::SELECT,
             'options' => array(
                 Joryio_Forms_Payload::MODE_CONSENT => __('Only when a consent field is ticked', 'joryio'),
-                Joryio_Forms_Payload::MODE_SIGNUP => __('This is a signup form - always subscribe', 'joryio'),
+                Joryio_Forms_Payload::MODE_SIGNUP => __('This is a signup form (no consent checkbox)', 'joryio'),
             ),
             'default' => Joryio_Forms_Payload::MODE_CONSENT,
         ));
+
+        // 1.6.41 (owner decision): a signup form subscribes only with this
+        // switch on (off by default) and its consent text below.
+        $widget->add_control('joryio_signup_subscribe', array(
+            'label' => __('Subscribe visitors when they submit this form (no consent checkbox)', 'joryio'),
+            'type' => \Elementor\Controls_Manager::SWITCHER,
+            'default' => '',
+            'return_value' => 'yes',
+            'label_block' => true,
+            'condition' => array('joryio_mode' => Joryio_Forms_Payload::MODE_SIGNUP),
+            'description' => Joryio_Forms::signup_switch_help(),
+        ));
+        // Channels and the list's "covers" line: in consent mode, or in signup mode with the switch on.
+        $subscribing = array(
+            'relation' => 'or',
+            'terms' => array(
+                array('name' => 'joryio_mode', 'operator' => '!==', 'value' => Joryio_Forms_Payload::MODE_SIGNUP),
+                array('name' => 'joryio_signup_subscribe', 'operator' => '===', 'value' => 'yes'),
+            ),
+        );
 
         // 1.6.38: what the consent subscribes. A list covers its own channels
         // (read-only line, from the same cached lists as the List dropdown);
@@ -76,22 +98,20 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
             $channel_options[$channel] = $labels[$channel];
         }
         $widget->add_control('joryio_channels', array(
-            'label' => __('Consent subscribes to channels', 'joryio'),
+            'label' => __('Subscribe to channels', 'joryio'),
             'type' => \Elementor\Controls_Manager::SELECT2,
             'multiple' => true,
             'label_block' => true,
             'options' => $channel_options,
             'default' => array(),
-            'condition' => array('joryio_list' => ''),
-            'description' => __('For a form with no list. A ticked consent field (or, for a signup form, the submission) subscribes the contact on these channels. SMS, WhatsApp and Viber need a phone field and a consent field with its wording, so a signup form subscribes Email only. Someone who unsubscribed: see the option below. Web push is not offered: browsers ask for it themselves.', 'joryio'),
-        ));
-        $widget->add_control('joryio_confirm_resubscribe', array(
-            'label' => __('Send a confirmation email before re-subscribing someone who unsubscribed', 'joryio'),
-            'type' => \Elementor\Controls_Manager::SWITCHER,
-            'default' => '',
-            'return_value' => 'yes',
-            'label_block' => true,
-            'description' => __('Off (the default): someone who unsubscribed themselves and now ticks the consent field is subscribed again at once (an opt-out made by another contact with the same email or phone always needs the confirmation), with the wording, page, time and IP address recorded - a proof of the submission, not of who typed the address. On: Email waits for a click on a confirmation email (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. A STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted, and a signup form never re-subscribes anyone.', 'joryio'),
+            'conditions' => array(
+                'relation' => 'and',
+                'terms' => array(
+                    array('name' => 'joryio_list', 'operator' => '===', 'value' => ''),
+                    $subscribing,
+                ),
+            ),
+            'description' => Joryio_Forms::channels_help(),
         ));
         $n = 0;
         foreach (Joryio_Forms::list_covers() as $list_id => $text) {
@@ -99,26 +119,47 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
                 'type' => \Elementor\Controls_Manager::RAW_HTML,
                 'raw' => esc_html($text),
                 'content_classes' => 'elementor-descriptor',
-                'condition' => array('joryio_list' => (string) $list_id),
+                'conditions' => array(
+                    'relation' => 'and',
+                    'terms' => array(
+                        array('name' => 'joryio_list', 'operator' => '===', 'value' => (string) $list_id),
+                        $subscribing,
+                    ),
+                ),
             ));
         }
 
-        // 1.6.39: a signup form's fixed consent text (no box) - weaker proof.
+        // 1.6.39: a signup form's fixed consent text (no box). 1.6.41 (owner
+        // decision): with the switch on, ONE text for every channel, right
+        // under the channels, required - a signup form subscribes nobody
+        // without it (Email included), with a warning while it is empty. The 1.6.39 "Also subscribe SMS /
+        // WhatsApp / Viber" switch is gone (Joryio_Forms::migrate_signup_rule).
         $widget->add_control('joryio_fixed_consent_text', array(
-            'label' => __('Consent text shown on this form', 'joryio'),
+            'label' => __('Consent text shown on this form (required)', 'joryio'),
             'type' => \Elementor\Controls_Manager::TEXTAREA,
             'rows' => 2,
-            'condition' => array('joryio_mode' => Joryio_Forms_Payload::MODE_SIGNUP),
-            'description' => __('For a signup form (no consent box): the exact consent line visitors see on the form, for example "By submitting you agree to receive news by email and SMS". Recorded with each subscription as the consent wording, marked as form text (not a ticked box). At most 500 characters.', 'joryio'),
+            'label_block' => true,
+            'condition' => array('joryio_mode' => Joryio_Forms_Payload::MODE_SIGNUP, 'joryio_signup_subscribe' => 'yes'),
+            'description' => Joryio_Forms::consent_text_help(),
         ));
-        $widget->add_control('joryio_text_consent_phone', array(
-            'label' => __('Also subscribe SMS / WhatsApp / Viber without a consent checkbox, using the text above as proof', 'joryio'),
+        $widget->add_control('joryio_signup_text_missing', array(
+            'type' => \Elementor\Controls_Manager::RAW_HTML,
+            'raw' => esc_html(Joryio_Forms::missing_text_warning()),
+            'content_classes' => 'elementor-panel-alert elementor-panel-alert-warning',
+            'condition' => array(
+                'joryio_mode' => Joryio_Forms_Payload::MODE_SIGNUP,
+                'joryio_signup_subscribe' => 'yes',
+                'joryio_fixed_consent_text' => '',
+            ),
+        ));
+
+        $widget->add_control('joryio_confirm_resubscribe', array(
+            'label' => __('Send a confirmation email before re-subscribing someone who unsubscribed', 'joryio'),
             'type' => \Elementor\Controls_Manager::SWITCHER,
             'default' => '',
             'return_value' => 'yes',
             'label_block' => true,
-            'condition' => array('joryio_mode' => Joryio_Forms_Payload::MODE_SIGNUP),
-            'description' => __('A ticked consent box is the strong, explicit proof that SMS and WhatsApp marketing require. Text-only consent is weaker: Joryio records the text, the page, the time and the IP address, but cannot prove the visitor saw or read it. Check the wording with your lawyer (in Israel, section 30A of the Communications Law for SMS; Meta\'s WhatsApp opt-in policy). Never used to re-subscribe someone who unsubscribed.', 'joryio'),
+            'description' => __('Off (the default): someone who unsubscribed themselves and now ticks the consent field is subscribed again at once (an opt-out made by another contact with the same email or phone always needs the confirmation), with the wording, page, time and IP address recorded - a proof of the submission, not of who typed the address. On: Email waits for a click on a confirmation email (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. A STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted, and a signup form never re-subscribes anyone.', 'joryio'),
         ));
 
         $widget->add_control('joryio_consent_field', array(
@@ -229,8 +270,8 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
                 'mapping' => $mapping,
                 'channels' => isset($settings['joryio_channels']) ? $settings['joryio_channels'] : array(),
                 'confirm_resubscribe' => isset($settings['joryio_confirm_resubscribe']) && $settings['joryio_confirm_resubscribe'] === 'yes',
+                'signup_subscribe' => isset($settings['joryio_signup_subscribe']) && $settings['joryio_signup_subscribe'] === 'yes',
                 'fixed_consent_text' => isset($settings['joryio_fixed_consent_text']) ? $settings['joryio_fixed_consent_text'] : '',
-                'text_consent_phone' => isset($settings['joryio_text_consent_phone']) && $settings['joryio_text_consent_phone'] === 'yes',
             ));
             // Elementor posts the page the form is on as "referrer".
             $page_url = isset($_POST['referrer']) ? esc_url_raw(wp_unslash($_POST['referrer'])) : (string) wp_get_referer(); // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Elementor Pro verified its form submission before running this action
@@ -263,6 +304,15 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
                 return;
             }
             Joryio_Forms::enqueue($payload);
+            // 1.6.41: a signup form with no consent text subscribes nobody - say so.
+            $post_id = isset($_POST['post_id']) ? absint(wp_unslash($_POST['post_id'])) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Elementor Pro verified its form submission before running this action
+            $form_id = isset($settings['id']) ? Joryio_Forms_Payload::sanitize_field_id($settings['id']) : '';
+            Joryio_Forms::check_signup_text_gap('elementor:' . $post_id . ':' . $form_id, $config, array(
+                'source' => 'elementor',
+                'form_id' => $form_id,
+                'form_name' => isset($settings['form_name']) && is_scalar($settings['form_name']) ? sanitize_text_field((string) $settings['form_name']) : '',
+                'post_id' => $post_id,
+            ));
         } catch (\Throwable $e) {
             // The visitor's submission must succeed whatever happens here.
             joryio()->log('Elementor form hand-off failed: ' . $e->getMessage(), 'error');

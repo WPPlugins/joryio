@@ -165,6 +165,9 @@ class Joryio_Web_Sdk {
                 // The tracker sends page and commerce events; see the class comment.
                 'trackPageViews' => false,
                 'trackSessionStart' => false,
+                // Web push on or off for this site: the SDK reports the visitor's
+                // push_permission only when it is on (sdk-web InitConfig.webPush).
+                'webPush' => (bool) $settings['web_push'],
                 // NESTED under inApp on purpose: a top-level allowHtmlJsInAppMessages
                 // is silently ignored by the SDK (NESTED_CONFIG_KEYS in config.ts).
                 'inApp' => array(

@@ -48,7 +48,7 @@ final class Joryio {
     const DISMISSED_NOTICES_META = 'joryio_dismissed_notices';
 
     /** Notices a user may dismiss. The missing-API-key error is not one: nothing reaches Joryio until it is fixed. */
-    const DISMISSIBLE_NOTICES = array('reconnect_store');
+    const DISMISSIBLE_NOTICES = array('reconnect_store', 'signup_switched_off');
 
     /**
      * The admin screens the plugin's notices appear on: the Plugins screen
@@ -425,6 +425,11 @@ final class Joryio {
         // joryio-sw.js into the site root; the copy an older version wrote is
         // removed once (Joryio_Web_Sdk::remove_legacy_static_worker).
         Joryio_Web_Sdk::remove_legacy_static_worker();
+        // 1.6.41: signup forms move to the one consent-text rule, once
+        // (Joryio_Forms::migrate_signup_rule keeps its own flag).
+        if (class_exists('Joryio_Forms')) {
+            Joryio_Forms::migrate_signup_rule();
+        }
         // A version change can change the storefront snippet (see purge_page_caches).
         $this->purge_page_caches();
         global $wpdb;

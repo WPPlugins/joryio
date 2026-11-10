@@ -345,11 +345,42 @@ class Joryio_Identity {
                         sessionStorage.removeItem('joryio_proof_tries');
                     } catch (e) { /* noop */ }
                     // The web SDK normally starts after the identity has
-                    // settled (with the new id); one already running drops
-                    // the previous person (in-app state, push binding).
+                    // settled (with the new id). 1.6.41: one already running
+                    // is reset, stopped and started again with the tracker's
+                    // NEW id, so the two stay one visitor. Storage blocked:
+                    // not started again (see _startSdk).
+                    this._restartSdk();
+                },
+
+                // 1.6.41: the running web SDK follows the tracker's new
+                // visitor id. reset() FIRST - the SDK's logout: it drops the
+                // previous person (user id, attributes, in-app state, the
+                // SDK auth token, session; the push binding moves off them),
+                // and it is what clears the SDK's STORED identity - destroy()
+                // alone leaves it, and a new instance would read the previous
+                // user id back. reset() picks a random anonymous id of its
+                // own, so the SDK is then destroyed and started again with
+                // the tracker's id (the next page would pass that id anyway).
+                _restartSdk: function() {
+                    var old = this.sdk;
+                    if (!old) return;
+                    var self = this;
+                    this.sdk = null;
+                    var again = function() {
+                        try { if (typeof self._startSdk === 'function') self._startSdk(); } catch (e) { /* noop */ }
+                    };
+                    var stop = function() {
+                        var stopped = null;
+                        try {
+                            if (typeof old.destroy === 'function') stopped = old.destroy();
+                        } catch (e) { /* the SDK must never break the store */ }
+                        if (stopped && typeof stopped.then === 'function') stopped.then(again, again); else again();
+                    };
+                    var cleared = null;
                     try {
-                        if (this.sdk && typeof this.sdk.reset === 'function') this.sdk.reset();
+                        if (typeof old.reset === 'function') cleared = old.reset();
                     } catch (e) { /* the SDK must never break the store */ }
+                    if (cleared && typeof cleared.then === 'function') cleared.then(stop, stop); else stop();
                 },
 
                 // 1.6.26 (D299): while who-is-this-browser is being settled (a
@@ -1024,17 +1055,24 @@ class Joryio_Identity {
                 if (!web || typeof web.src !== 'string' || !JORYIO_SDK_SRC.test(web.src) || !web.init || joryio.sdk) return;
                 // 1.6.26 (D299): started once the identity has settled, so it
                 // starts with the visitor id that is this person's.
+                // Started with the tracker's visitor id as its anonymousId (one
+                // visitor, not two). 1.6.41: never with storage blocked - the
+                // tracker's id is then the shared 'jry_anon', and an SDK given
+                // no id makes up a new one on every page (one empty profile,
+                // and a push permission report, per page view).
+                joryio._startSdk = function() {
+                    if (joryio.sdk || typeof window.Joryio !== 'function') return;
+                    var id = joryio.getClientId();
+                    if (!id || id === 'jry_anon') return;
+                    var init = Object.assign({}, web.init);
+                    init.anonymousId = id;
+                    joryio.sdk = new window.Joryio(init);
+                };
                 joryio._whenSettled(function() { try {
+                    // Storage blocked: the script is not even loaded.
+                    if (joryio.getClientId() === 'jry_anon') return;
                     joryio.loadSdkScript(web.src, function() {
-                        try {
-                            if (joryio.sdk || typeof window.Joryio !== 'function') return;
-                            var init = Object.assign({}, web.init);
-                            var id = joryio.getClientId();
-                            // 'jry_anon' means storage is blocked: a shared
-                            // constant would merge every such visitor.
-                            if (id && id !== 'jry_anon') init.anonymousId = id;
-                            joryio.sdk = new window.Joryio(init);
-                        } catch (e) { /* the SDK must never break the store */ }
+                        try { joryio._startSdk(); } catch (e) { /* the SDK must never break the store */ }
                     });
                 } catch (e) { /* noop */ } });
             })();
