@@ -61,6 +61,9 @@ class Joryio_Forms {
     /** Set once the update moved the saved forms to the 1.6.41 signup rule. */
     const OPTION_SIGNUP_RULE = 'joryio_forms_signup_rule';
 
+    /** 1.6.43: set once the saved forms kept their "confirm before re-subscribing" value (migrate_resubscribe_default). */
+    const OPTION_RESUBSCRIBE_DEFAULT = 'joryio_forms_resubscribe_default';
+
     /** Set once the Elementor action is registered, so the legacy path never adds it twice. */
     private static $elementor_registered = false;
 
@@ -273,6 +276,19 @@ class Joryio_Forms {
         if (get_option(self::OPTION_SIGNUP_RULE) === '1.6.41') {
             return;
         }
+        // Another request is running a forms update right now: it finishes it (retried on a later load otherwise).
+        if (!self::acquire_migration_lock()) {
+            return;
+        }
+        try {
+            self::run_signup_rule_migration();
+        } finally {
+            self::release_migration_lock();
+        }
+    }
+
+    /** migrate_signup_rule's work, under the migration lock. */
+    private static function run_signup_rule_migration() {
         $gaps = array();
         $cf7 = get_option(self::OPTION_CF7, array());
         if (is_array($cf7) && $cf7) {
@@ -294,25 +310,17 @@ class Joryio_Forms {
             update_option(self::OPTION_CF7, $cf7, false);
         }
         global $wpdb;
-        if (isset($wpdb) && is_object($wpdb) && method_exists($wpdb, 'get_col') && function_exists('get_post_meta')) {
+        if (isset($wpdb) && is_object($wpdb) && method_exists($wpdb, 'get_col') && function_exists('get_post_meta') && function_exists('update_metadata')) {
             try {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- once, on the 1.6.41 update: the pages holding a Joryio form (no WordPress API searches post meta values); nothing to cache
-                $ids = $wpdb->get_col($wpdb->prepare(
-                    "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = %s AND meta_value LIKE %s",
-                    '_elementor_data',
-                    '%' . $wpdb->esc_like('joryio_mode') . '%'
-                ));
-                foreach ((array) $ids as $post_id) {
-                    $post_id = (int) $post_id;
-                    $raw = get_post_meta($post_id, '_elementor_data', true);
-                    $data = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
-                    if (!is_array($data)) {
+                foreach (self::elementor_form_post_ids('joryio_mode') as $post_id) {
+                    $data = self::read_elementor_data($post_id);
+                    if ($data === null) {
                         continue;
                     }
                     $changed = false;
                     $data = Joryio_Forms_Payload::migrate_elementor_elements($data, $changed);
-                    if ($changed) {
-                        update_post_meta($post_id, '_elementor_data', wp_slash(wp_json_encode($data)));
+                    if ($changed && !self::write_elementor_data($post_id, $data)) {
+                        continue;
                     }
                     foreach (Joryio_Forms_Payload::elementor_signup_text_gaps($data) as $gap) {
                         $gaps['elementor:' . $post_id . ':' . $gap['id']] = array('source' => 'elementor', 'form_id' => $gap['id'], 'form_name' => $gap['name'], 'post_id' => $post_id, 'reason' => 'text_missing');
@@ -329,6 +337,150 @@ class Joryio_Forms {
             self::update_signup_text_gaps(null, $gaps);
         }
         update_option(self::OPTION_SIGNUP_RULE, '1.6.41', true);
+    }
+
+    /**
+     * 1.6.43, once (OPTION_RESUBSCRIBE_DEFAULT), from Joryio::maybe_upgrade:
+     * "Send a confirmation email before re-subscribing someone who
+     * unsubscribed" is now ON for a new form and a new Elementor action. Every
+     * form saved before keeps the value it behaved with: a Contact Form 7
+     * config with no value (saved before 1.6.38) and an Elementor action with
+     * no stored value (Elementor stores nothing for a control left at its old
+     * default, off) get an explicit off. A stored value is never changed.
+     */
+    public static function migrate_resubscribe_default() {
+        if (get_option(self::OPTION_RESUBSCRIBE_DEFAULT) === '1.6.43') {
+            return;
+        }
+        // Another request is running a forms update right now: it finishes it (retried on a later load otherwise).
+        if (!self::acquire_migration_lock()) {
+            return;
+        }
+        try {
+            self::run_resubscribe_default_migration();
+        } finally {
+            self::release_migration_lock();
+        }
+    }
+
+    /** migrate_resubscribe_default's work, under the migration lock. */
+    private static function run_resubscribe_default_migration() {
+        $cf7 = get_option(self::OPTION_CF7, array());
+        if (is_array($cf7) && $cf7) {
+            foreach ($cf7 as $form_id => $raw) {
+                if (is_array($raw)) {
+                    $cf7[$form_id] = Joryio_Forms_Payload::migrate_resubscribe_config($raw);
+                }
+            }
+            update_option(self::OPTION_CF7, $cf7, false);
+        }
+        global $wpdb;
+        if (isset($wpdb) && is_object($wpdb) && method_exists($wpdb, 'get_col') && function_exists('get_post_meta') && function_exists('update_metadata')) {
+            try {
+                foreach (self::elementor_form_post_ids('"joryio"') as $post_id) {
+                    $data = self::read_elementor_data($post_id);
+                    if ($data === null) {
+                        continue;
+                    }
+                    $changed = false;
+                    $data = Joryio_Forms_Payload::migrate_elementor_resubscribe($data, $changed);
+                    if ($changed) {
+                        self::write_elementor_data($post_id, $data);
+                    }
+                }
+            } catch (\Throwable $e) {
+                joryio()->log('Elementor forms: the 1.6.43 re-subscribe default update failed: ' . $e->getMessage(), 'error');
+                return; // not marked done: retried on the next load
+            }
+        }
+        update_option(self::OPTION_RESUBSCRIBE_DEFAULT, '1.6.43', true);
+    }
+
+    /** A short lock so concurrent first requests after an update never run a forms migration twice at once. */
+    const MIGRATION_LOCK = 'joryio_forms_migration_lock';
+
+    /**
+     * @return bool false when another request holds the forms-migration lock
+     */
+    private static function acquire_migration_lock() {
+        if (!function_exists('get_transient') || !function_exists('set_transient')) {
+            return true;
+        }
+        if (get_transient(self::MIGRATION_LOCK)) {
+            return false;
+        }
+        set_transient(self::MIGRATION_LOCK, '1', 5 * MINUTE_IN_SECONDS);
+        return true;
+    }
+
+    private static function release_migration_lock() {
+        if (function_exists('delete_transient')) {
+            delete_transient(self::MIGRATION_LOCK);
+        }
+    }
+
+    /**
+     * The posts whose Elementor data mentions `$needle` - never a revision or
+     * an autosave. Their _elementor_data is a snapshot of an older (or
+     * unpublished) version of the page, and update_post_meta() on a revision
+     * id writes to the PARENT post, so migrating one would put that old
+     * content over the live page. Revisions are excluded in the query
+     * (post_type) and again per id (wp_is_post_revision).
+     *
+     * @param string $needle
+     * @return int[]
+     */
+    private static function elementor_form_post_ids($needle) {
+        global $wpdb;
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- once per forms update: the posts holding a Joryio form (no WordPress API searches post meta values); nothing to cache
+        $ids = $wpdb->get_col($wpdb->prepare(
+            "SELECT pm.post_id FROM {$wpdb->postmeta} pm INNER JOIN {$wpdb->posts} p ON p.ID = pm.post_id WHERE pm.meta_key = %s AND pm.meta_value LIKE %s AND p.post_type <> %s",
+            '_elementor_data',
+            '%' . $wpdb->esc_like($needle) . '%',
+            'revision'
+        ));
+        $out = array();
+        foreach ((array) $ids as $id) {
+            $id = (int) $id;
+            if ($id <= 0 || in_array($id, $out, true)) {
+                continue;
+            }
+            if (function_exists('wp_is_post_revision') && wp_is_post_revision($id)) {
+                continue;
+            }
+            if (function_exists('get_post_type') && get_post_type($id) === 'revision') {
+                continue;
+            }
+            $out[] = $id;
+        }
+        return $out;
+    }
+
+    /**
+     * @param int $post_id
+     * @return array|null the post's Elementor element tree
+     */
+    private static function read_elementor_data($post_id) {
+        $raw = get_post_meta($post_id, '_elementor_data', true);
+        $data = is_string($raw) ? json_decode($raw, true) : (is_array($raw) ? $raw : null);
+        return is_array($data) ? $data : null;
+    }
+
+    /**
+     * Write the tree back to THE SAME post: update_metadata(), not
+     * update_post_meta() (which re-targets a revision id to its parent).
+     * Nothing is written when the tree cannot be encoded.
+     *
+     * @param int $post_id
+     * @param array $data
+     * @return bool
+     */
+    private static function write_elementor_data($post_id, array $data) {
+        $json = wp_json_encode($data);
+        if (!is_string($json) || $json === '') {
+            return false;
+        }
+        return (bool) update_metadata('post', $post_id, '_elementor_data', wp_slash($json));
     }
 
     /**
@@ -1063,7 +1215,7 @@ class Joryio_Forms {
                                         <?php esc_html_e('Send a confirmation email before re-subscribing someone who unsubscribed', 'joryio'); ?>
                                     </label>
                                 </p>
-                                <p class="description"><?php esc_html_e('Off (the default): someone who unsubscribed themselves and now ticks the consent field is subscribed again at once (an opt-out made by another contact with the same email or phone always needs the confirmation), with the wording, page, time and IP address recorded - a proof of the submission, not of who typed the address. On: Email waits for a click on a confirmation email (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. A STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted, and a signup form never re-subscribes anyone.', 'joryio'); ?></p>
+                                <p class="description"><?php esc_html_e('On (the default for a new form): Email waits for a click on a confirmation email (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. Off: someone who unsubscribed themselves and now ticks the consent field is subscribed again at once (an opt-out made by another contact with the same email or phone always needs the confirmation), with the wording, page, time and IP address recorded - a proof of the submission, not of who typed the address. A STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted, and a signup form never re-subscribes anyone.', 'joryio'); ?></p>
                                 
                             </td>
                         </tr>

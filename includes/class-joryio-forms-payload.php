@@ -602,8 +602,12 @@ class Joryio_Forms_Payload {
             'mapping' => self::normalize_mapping(isset($raw['mapping']) ? $raw['mapping'] : array(), $known_fields, $typed, $refused),
             // 1.6.38: the channels the consent subscribes when the form has no list.
             'channels' => self::normalize_channels(isset($raw['channels']) ? $raw['channels'] : array()),
-            // 1.6.38, off by default: re-subscribing someone who unsubscribed waits for an email confirmation.
-            'confirm_resubscribe' => !empty($raw['confirm_resubscribe']),
+            // 1.6.38: re-subscribing someone who unsubscribed waits for an email
+            // confirmation. 1.6.43: ON for a form with no saved value (a new
+            // form); a saved form keeps what it saved - the update wrote an
+            // explicit off into every form saved before the option existed
+            // (Joryio_Forms::migrate_resubscribe_default).
+            'confirm_resubscribe' => array_key_exists('confirm_resubscribe', $raw) ? !empty($raw['confirm_resubscribe']) : true,
             // 1.6.41: a signup form (no box) subscribes only when this switch
             // ("Subscribe visitors when they submit this form") is on - off by
             // default - and only with its consent text (build()).
@@ -1092,6 +1096,53 @@ class Joryio_Forms_Payload {
         }
         unset($raw['text_consent_phone']);
         return $raw;
+    }
+
+    /**
+     * 1.6.43: a saved Contact Form 7 config with no confirm_resubscribe (saved
+     * before 1.6.38, when the option did not exist, so it behaved as off)
+     * gets an explicit off, so the new default (on) only reaches new forms.
+     *
+     * @param array $raw a saved config
+     * @return array
+     */
+    public static function migrate_resubscribe_config(array $raw) {
+        if (!array_key_exists('confirm_resubscribe', $raw)) {
+            $raw['confirm_resubscribe'] = false;
+        }
+        return $raw;
+    }
+
+    /**
+     * 1.6.43, for every Elementor form widget with the Joryio action: an
+     * action with no joryio_confirm_resubscribe stored (Elementor stores
+     * nothing for a control left at its default, which was off) gets an
+     * explicit off (''), so the control's new default (on) only reaches new
+     * actions. A stored value ('yes' or '') is never touched.
+     *
+     * @param array $elements
+     * @param bool $changed set to true when a widget was changed
+     * @return array
+     */
+    public static function migrate_elementor_resubscribe(array $elements, &$changed = false) {
+        foreach ($elements as $i => $element) {
+            if (!is_array($element)) {
+                continue;
+            }
+            if (isset($element['settings']) && is_array($element['settings']) && isset($element['widgetType']) && $element['widgetType'] === 'form') {
+                $st = $element['settings'];
+                $actions = isset($st['submit_actions']) ? (array) $st['submit_actions'] : array();
+                if (in_array('joryio', $actions, true) && !array_key_exists('joryio_confirm_resubscribe', $st)) {
+                    $st['joryio_confirm_resubscribe'] = '';
+                    $elements[$i]['settings'] = $st;
+                    $changed = true;
+                }
+            }
+            if (isset($element['elements']) && is_array($element['elements'])) {
+                $elements[$i]['elements'] = self::migrate_elementor_resubscribe($element['elements'], $changed);
+            }
+        }
+        return $elements;
     }
 
     /**

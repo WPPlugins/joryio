@@ -4,7 +4,7 @@ Tags: marketing automation, woocommerce, abandoned cart, contact form 7, element
 Requires at least: 6.0
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.41
+Stable tag: 1.6.43
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -90,7 +90,7 @@ The server URL you paste when you connect. Requests go from your site's server, 
 
 * **When you connect, test or disconnect:** your API key, the site URL and name, the WordPress, WooCommerce and plugin versions, the site's time zone and (on a store) currency. On a store, the plugin creates a WooCommerce REST API key ("Joryio Integration", read/write) and sends it to Joryio, which uses it to read your products, orders, customers and coupons, to register its WooCommerce webhooks and to create the coupon codes your campaigns use. Disconnect deletes that key and the webhooks.
 * **When store data changes (WooCommerce):** products (name, price, images, categories, stock), orders (items, totals, payment method and status, the customer's name, email, phone and addresses, the consent the shopper gave (the wording of the box, the page and the shopper's IP address)), customers (email, name, phone, addresses, order history) and carts (contents, the shopper's email when known, the recovery link, and for a guest the anonymous visitor id from the shopper's own cookie).
-* **On storefront pages (tracking script, when it is on):** page views, product and category views, add to cart, checkout started, and the anonymous visitor id; an email address the visitor types in a form or at checkout (and the name typed with it at checkout), unless "Recognise visitors by the email they type" is off; for a signed-in customer, a signed proof of their customer id.
+* **On storefront pages (tracking script, when it is on):** page views, product and category views, add to cart, checkout started, and the anonymous visitor id; an email address the visitor types in a form or at checkout (and the name typed with it at checkout), unless "Recognise visitors by the email they type" is off; for a signed-in customer, a signed proof of their customer id (1.6.42: also exchanged, from the visitor's browser, for a short-lived identity token Joryio signs; the token is kept in that browser tab and sent with the web SDK's requests).
 * **When a website form is submitted (Contact Form 7, Elementor Pro):** the fields you map in the form's Joryio settings, the form's name and page, the consent box when the form has one, (1.6.38) the channels you chose for the form's consent, and (1.6.39) a signup form's consent text. When the form's consent box is ticked, or a signup form has its consent text (1.6.41), also that wording and the submitter's IP address, kept by Joryio as consent evidence. When the person submitting is a logged-in customer (1.6.34), a signed proof of their customer id, made for that one submission, so Joryio can let the form update that customer's own phone number. The settings page and the Elementor editor also read your Joryio lists and attribute names (names and types only, no contact data) for the form setup.
 * **When a shopper ticks or unticks the checkout opt-in (with "Record consent immediately"):** the box, its new value, the session's email and the shopper's IP address, kept by Joryio as consent evidence.
 * **With every request:** your plugin settings that Joryio follows or shows on your store's page: the checkout opt-in settings, "Recognise visitors by the email they type", "Track guest carts" and the abandonment time.
@@ -167,6 +167,14 @@ Yes, Joryio works alongside other plugins. There are no known conflicts.
 
 == Changelog ==
 
+= 1.6.43 =
+* Website forms: "Send a confirmation email before re-subscribing someone who unsubscribed" is now ON for a new Contact Form 7 form and a new Elementor Joryio action. On: someone who unsubscribed and ticks the consent field again gets a confirmation email and is re-subscribed to Email when they click it (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. Turn it off to re-subscribe someone who unsubscribed themselves at once, with the wording, page, time and IP address recorded. An opt-out made by another contact with the same email or phone always needs the confirmation, and a STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted
+* Existing forms are unchanged: the update writes the value each saved form already behaved with (off, unless you turned it on) into its settings, so only forms added after the update start with the option on. Joryio's own landing-page and in-app forms have the same option, also on by default
+* Fix: the one-off Elementor form updates (1.6.41, and the one in this version) now change only the page or template itself, never its saved revisions or autosaves. In 1.6.41 the update could copy the form settings of an older revision or an unpublished autosave over the published page; if a page with a Joryio form looks older after updating to 1.6.41, restore it from its revisions (Elementor's History panel or WordPress's Revisions screen). The updates also skip data that cannot be saved, and run only once at a time
+
+= 1.6.42 =
+* Signed-in customers: when the store proves who is signed in (the signed customer proof, as before), Joryio now answers with a short-lived identity token for that browser (15 minutes, signed by Joryio, bound to the visitor's anonymous id). The web SDK sends it with its in-app and push requests, so Joryio knows those requests come from the signed-in customer's own browser - an in-app form they submit counts as theirs, and they can re-subscribe themselves. The token is never written into the page (a page cache could serve it to someone else): it comes only from uncached requests and is kept in the browser tab, and it is dropped at log out or when another customer signs in. When it runs out, the plugin asks the store for a new proof and exchanges it. Guests are unchanged
+
 = 1.6.41 =
 * Signup forms now need the consent text to subscribe on any channel, email included - forms without it are listed on the Joryio page. A signup form (no consent checkbox) has a new switch, off by default: "Subscribe visitors when they submit this form (no consent checkbox)" - use it only if the form shows a sentence telling visitors they agree to receive messages. Off: the form saves the contact and records the Form Submitted event but subscribes nobody. On: its channels (or its list) and, right under them, "Consent text shown on this form (required)" - the exact sentence visitors see. With the text, every selected channel, email included, is subscribed and the text recorded as the proof (form text, not a ticked box); without it nobody is subscribed. SMS, WhatsApp and Viber still need a phone field. One rule for every channel, because the text is the proof of what the visitor saw and agreed to
 * IMPORTANT for existing signup forms: the update turns the switch on for a signup form that has a consent text, or had "Also subscribe SMS / WhatsApp / Viber without a consent checkbox" on - its channels and text are kept (with that option off, its SMS, WhatsApp and Viber, which never subscribed, are taken out of its channels). A signup form with no consent text - including an email-only one that subscribed on every submission - is switched off and subscribes nobody until you turn it on and add the text. Each such form is named in an admin notice on the Plugins screen and the Joryio page, and each of its submissions is logged. A form whose switch is on but has no text gets a warning in its settings, the notice and a log line
@@ -230,6 +238,12 @@ Yes, Joryio works alongside other plugins. There are no known conflicts.
 Earlier versions: see changelog.txt in the plugin folder.
 
 == Upgrade Notice ==
+
+= 1.6.43 =
+New website forms ask for a confirmation email before re-subscribing someone who unsubscribed. Your existing forms keep their setting.
+
+= 1.6.42 =
+Signed-in customers' browsers get a short-lived Joryio identity token, so their in-app forms and subscriptions count as their own. Nothing to set up.
 
 = 1.6.41 =
 Signup forms now need the consent text to subscribe on any channel, email included - forms without it are listed on the Joryio page. A signup form with no consent text is switched off by this update: turn on "Subscribe visitors when they submit this form" and add the text.

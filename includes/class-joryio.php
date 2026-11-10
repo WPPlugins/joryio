@@ -319,6 +319,14 @@ final class Joryio {
         // 1.6.12: plugin updates do not run the activation hook - bring the
         // carts table up to date once per version.
         $this->maybe_upgrade();
+        // The forms updates (1.6.41 signup rule, 1.6.43 "confirm before
+        // re-subscribing" default) also run outside maybe_upgrade's
+        // once-per-version gate, so a run skipped by the migration lock or a
+        // failure is retried on the next load (an autoloaded option read once done).
+        if (class_exists('Joryio_Forms')) {
+            Joryio_Forms::migrate_signup_rule();
+            Joryio_Forms::migrate_resubscribe_default();
+        }
         // 1.6.25: move the abandoned-cart check off the old unprefixed
         // interval. Runs at plugins_loaded, before WP-Cron (init), so the
         // event is never run on an interval WordPress no longer knows.

@@ -153,13 +153,17 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
             ),
         ));
 
+        // 1.6.43: on by default for a new action. Elementor stores no value
+        // for a control left at its default, so the update first wrote an
+        // explicit off ('') into every existing Joryio action that had none
+        // (Joryio_Forms::migrate_resubscribe_default) - they keep their behaviour.
         $widget->add_control('joryio_confirm_resubscribe', array(
             'label' => __('Send a confirmation email before re-subscribing someone who unsubscribed', 'joryio'),
             'type' => \Elementor\Controls_Manager::SWITCHER,
-            'default' => '',
+            'default' => 'yes',
             'return_value' => 'yes',
             'label_block' => true,
-            'description' => __('Off (the default): someone who unsubscribed themselves and now ticks the consent field is subscribed again at once (an opt-out made by another contact with the same email or phone always needs the confirmation), with the wording, page, time and IP address recorded - a proof of the submission, not of who typed the address. On: Email waits for a click on a confirmation email (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. A STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted, and a signup form never re-subscribes anyone.', 'joryio'),
+            'description' => __('On (the default for a new form): Email waits for a click on a confirmation email (at most one a day); SMS, WhatsApp and Viber are not re-subscribed. Off: someone who unsubscribed themselves and now ticks the consent field is subscribed again at once (an opt-out made by another contact with the same email or phone always needs the confirmation), with the wording, page, time and IP address recorded - a proof of the submission, not of who typed the address. A STOP text, a spam complaint, a hard bounce or a block set by Joryio staff is never lifted, and a signup form never re-subscribes anyone.', 'joryio'),
         ));
 
         $widget->add_control('joryio_consent_field', array(
@@ -269,7 +273,8 @@ class Joryio_Elementor_Action extends \ElementorPro\Modules\Forms\Classes\Action
                 'consent_field' => isset($settings['joryio_consent_field']) ? $settings['joryio_consent_field'] : '',
                 'mapping' => $mapping,
                 'channels' => isset($settings['joryio_channels']) ? $settings['joryio_channels'] : array(),
-                'confirm_resubscribe' => isset($settings['joryio_confirm_resubscribe']) && $settings['joryio_confirm_resubscribe'] === 'yes',
+                // No stored value = the control's default (on, 1.6.43); an existing action left off carries '' (migrate_resubscribe_default).
+                'confirm_resubscribe' => !isset($settings['joryio_confirm_resubscribe']) || $settings['joryio_confirm_resubscribe'] === 'yes',
                 'signup_subscribe' => isset($settings['joryio_signup_subscribe']) && $settings['joryio_signup_subscribe'] === 'yes',
                 'fixed_consent_text' => isset($settings['joryio_fixed_consent_text']) ? $settings['joryio_fixed_consent_text'] : '',
             ));

@@ -182,6 +182,10 @@ class Joryio_Identity {
             // Storefront tracking ingest (same wire shape as the Magento snippet):
             // POST {server}/api/woocommerce/events, sdkKey-authenticated.
             'eventsEndpoint' => joryio()->get_api_endpoint() . '/api/woocommerce/events',
+            // 1.6.42 (D383): where a signed-in customer's browser exchanges a
+            // fresh customer proof for its storefront identity token. The
+            // address only; the token itself never appears in the page.
+            'identityTokenEndpoint' => joryio()->get_api_endpoint() . '/api/storefront/identity-token',
             'sdkKey' => $sdk_key,
             'ajaxUrl' => admin_url('admin-ajax.php'),
             'currency' => $has_store ? get_woocommerce_currency() : null,
@@ -343,6 +347,9 @@ class Joryio_Identity {
                         sessionStorage.removeItem('joryio_identified');
                         if (!samePerson) sessionStorage.removeItem('joryio_visitor');
                         sessionStorage.removeItem('joryio_proof_tries');
+                        // 1.6.42 (D383): the storefront identity token is the
+                        // previous visitor id's (and person's): never the next one's.
+                        sessionStorage.removeItem('joryio_sf_token');
                     } catch (e) { /* noop */ }
                     // The web SDK normally starts after the identity has
                     // settled (with the new id). 1.6.41: one already running
@@ -766,11 +773,15 @@ class Joryio_Identity {
                     try {
                         var xhr = new XMLHttpRequest();
                         xhr.open('POST', config.eventsEndpoint, true);
+                        var self = this;
                         xhr.onload = function() {
                             var rotate = false;
                             try {
                                 var res = JSON.parse(xhr.responseText);
                                 rotate = !!(res && res.visitor === 'rotate');
+                                // 1.6.42 (D383): a verified sign-in answers with
+                                // this visitor's storefront identity token.
+                                if (!rotate && res && typeof res.identityToken === 'string') self._keepSfToken(vid, res.identityToken);
                             } catch (e) { /* noop */ }
                             cb(rotate);
                         };
@@ -779,6 +790,77 @@ class Joryio_Identity {
                     } catch (e) {
                         cb(false);
                     }
+                },
+
+                // 1.6.42 (D383): the storefront identity token - a short-lived
+                // token JORYIO signs for a signed-in customer's visitor id, so
+                // the web SDK's requests say "the store vouched for this
+                // visitor". Never in the page HTML (a page cache would serve it
+                // to anyone): it arrives in the answer to the signed-in
+                // identify or to a fresh proof exchange (both no-store), and is
+                // kept in this tab's sessionStorage, bound to its visitor id.
+                // Dropped on log out / another customer (_resetIdentity).
+                _keepSfToken: function(vid, token) {
+                    var exp = 0;
+                    try {
+                        var part = String(token).split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+                        exp = (JSON.parse(atob(part)).exp || 0) * 1000;
+                    } catch (e) { return; }
+                    if (!exp) return;
+                    try { sessionStorage.setItem('joryio_sf_token', JSON.stringify({ vid: vid, token: token, exp: exp })); } catch (e) { /* noop */ }
+                    this._sfToken = { vid: vid, token: token, exp: exp };
+                    if (this.sdk && typeof this.sdk.setStorefrontIdentityToken === 'function') {
+                        try { this.sdk.setStorefrontIdentityToken(token); } catch (e) { /* the SDK must never break the store */ }
+                    }
+                },
+                // The kept token for THIS visitor id, unless it expires within a minute.
+                _sfTokenFor: function(vid) {
+                    var t = this._sfToken;
+                    if (!t) {
+                        try { t = JSON.parse(sessionStorage.getItem('joryio_sf_token') || 'null'); } catch (e) { t = null; }
+                    }
+                    if (!t || t.vid !== vid || !t.token || !(t.exp > Date.now() + 60000)) return null;
+                    return t.token;
+                },
+                // A fresh token: a new single-use customer proof (the logged-in
+                // only, no-store admin-ajax call) exchanged at Joryio. Only for
+                // a visitor id this browser proved for the signed-in customer.
+                // cb(token or null). At most once a minute when it fails.
+                _sfTokenFailedAt: 0,
+                _fetchSfToken: function(cb) {
+                    var self = this;
+                    var done = function(t) { if (cb) { var c = cb; cb = null; c(t); } };
+                    var vid = self.getClientId();
+                    if (vid === 'jry_anon' || self._vidOwner() === null || !config.identityTokenEndpoint) return done(null);
+                    if (Date.now() - self._sfTokenFailedAt < 60000) return done(null);
+                    var failed = function() { self._sfTokenFailedAt = Date.now(); done(null); };
+                    try {
+                        self._ajax({ action: 'joryio_customer_proof', vid: vid }, function(xhr) {
+                            var proof = null;
+                            try {
+                                var res = JSON.parse(xhr.responseText);
+                                proof = res && res.success && res.data && res.data.proof;
+                            } catch (e) { /* noop */ }
+                            if (typeof proof !== 'string') return failed();
+                            var x = new XMLHttpRequest();
+                            x.open('POST', config.identityTokenEndpoint, true);
+                            x.setRequestHeader('Content-Type', 'application/json');
+                            x.setRequestHeader('X-SDK-Key', config.sdkKey);
+                            x.onload = function() {
+                                var token = null;
+                                try {
+                                    var r = JSON.parse(x.responseText);
+                                    token = r && r.success && typeof r.identityToken === 'string' ? r.identityToken : null;
+                                } catch (e) { /* noop */ }
+                                // The visitor changed meanwhile (log out): not theirs.
+                                if (!token || self.getClientId() !== vid) return failed();
+                                self._keepSfToken(vid, token);
+                                done(token);
+                            };
+                            x.onerror = failed;
+                            x.send(JSON.stringify({ proof: proof, vid: vid, platform: 'woocommerce' }));
+                        }, failed);
+                    } catch (e) { failed(); }
                 },
 
                 // Internal: collect the events the server queued for this
@@ -1066,6 +1148,16 @@ class Joryio_Identity {
                     if (!id || id === 'jry_anon') return;
                     var init = Object.assign({}, web.init);
                     init.anonymousId = id;
+                    // 1.6.42 (D383): a signed-in customer's visitor id carries
+                    // its storefront identity token, refreshed through a new
+                    // proof when it runs out. A guest gets neither.
+                    if (joryio._vidOwner() !== null) {
+                        var sfToken = joryio._sfTokenFor(id);
+                        if (sfToken) init.storefrontIdentityToken = sfToken;
+                        init.storefrontIdentityTokenProvider = function() {
+                            return new Promise(function(resolve) { joryio._fetchSfToken(resolve); });
+                        };
+                    }
                     joryio.sdk = new window.Joryio(init);
                 };
                 joryio._whenSettled(function() { try {
