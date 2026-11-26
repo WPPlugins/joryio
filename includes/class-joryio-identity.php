@@ -186,6 +186,8 @@ class Joryio_Identity {
             // fresh customer proof for its storefront identity token. The
             // address only; the token itself never appears in the page.
             'identityTokenEndpoint' => joryio()->get_api_endpoint() . '/api/storefront/identity-token',
+            // 1.6.44: where a guest's browser sends the click-link token (jr_t).
+            'identifyLinkEndpoint' => joryio()->get_api_endpoint() . '/api/v1/identify-link',
             'sdkKey' => $sdk_key,
             'ajaxUrl' => admin_url('admin-ajax.php'),
             'currency' => $has_store ? get_woocommerce_currency() : null,
@@ -439,8 +441,11 @@ class Joryio_Identity {
                             storeDomain: window.location.hostname,
                             sdkKey: config.sdkKey,
                             data: Object.assign({
-                                url: window.location.href,
-                                referrer: document.referrer,
+                                // jr_t is already out of the address bar
+                                // (1.6.44); this covers a browser where
+                                // replaceState failed.
+                                url: this._withoutClickToken(window.location.href),
+                                referrer: this._withoutClickToken(document.referrer),
                                 title: document.title,
                                 utm: this._getUtm()
                             }, data || {})
@@ -764,8 +769,8 @@ class Joryio_Identity {
                         storeDomain: window.location.hostname,
                         sdkKey: config.sdkKey,
                         data: Object.assign({
-                            url: window.location.href,
-                            referrer: document.referrer,
+                            url: this._withoutClickToken(window.location.href),
+                            referrer: this._withoutClickToken(document.referrer),
                             title: document.title,
                             utm: this._getUtm()
                         }, data)
@@ -933,6 +938,77 @@ class Joryio_Identity {
                     return this._isCheckoutEmailField(el) ? 'checkout' : 'form';
                 },
 
+                // Internal (1.6.44): click-link identity. Joryio's click
+                // redirect adds `jr_t` to a message link: an opaque token
+                // (base64url, valid 7 days) that attributes this browser's
+                // visits (events only) to the contact the message was sent to. It is
+                // a credential, so it is read ONCE, on the landing page,
+                // before anything records the URL: taken out of the address
+                // bar (history.replaceState - jr_cid / utm_* stay), kept in
+                // this script's memory only (never in storage, a cookie or
+                // an event) and sent to POST /api/v1/identify-link with the
+                // visitor id - only for a GUEST: a signed-in customer is
+                // identified by the signed proof, which always wins. The web
+                // SDK, started later by this script, finds no jr_t: this
+                // tracker is the one sender (Magento extension 1.4.32,
+                // PrestaShop module 1.2.26 parity).
+                // `url` without its jr_t parameter(s); every other byte unchanged.
+                _withoutClickToken: function(url) {
+                    try {
+                        var s = String(url == null ? '' : url);
+                        var hash = s.indexOf('#');
+                        var frag = hash === -1 ? '' : s.slice(hash);
+                        var base = hash === -1 ? s : s.slice(0, hash);
+                        var q = base.indexOf('?');
+                        if (q === -1) return s;
+                        var pairs = base.slice(q + 1).split('&');
+                        var kept = pairs.filter(function(pair) {
+                            var name = pair.split('=')[0];
+                            try { name = decodeURIComponent(name.replace(/\+/g, ' ')); } catch (e) { /* keep raw */ }
+                            return name !== 'jr_t';
+                        });
+                        if (kept.length === pairs.length) return s;
+                        return base.slice(0, q) + (kept.length ? '?' + kept.join('&') : '') + frag;
+                    } catch (e) { return url; }
+                },
+                // The token, taken from the URL (null: none, or malformed).
+                _takeClickToken: function() {
+                    var token = null;
+                    try {
+                        var value = new URLSearchParams(window.location.search).get('jr_t');
+                        if (value === null) return null;
+                        token = /^[A-Za-z0-9_-]{16,512}$/.test(value) ? value : null;
+                        var clean = this._withoutClickToken(window.location.href);
+                        if (clean !== window.location.href && window.history && typeof window.history.replaceState === 'function') {
+                            window.history.replaceState(window.history.state, '', clean);
+                        }
+                    } catch (e) { /* never break the store */ }
+                    return token;
+                },
+                // A guest's token: sent once, with the visitor id current now.
+                _sendClickToken: function(token) {
+                    var vid = this.getClientId();
+                    if (!token || !config.identifyLinkEndpoint || !vid || vid === 'jry_anon') return;
+                    var body = JSON.stringify({ token: token, anonymousId: vid });
+                    try {
+                        if (window.fetch) {
+                            window.fetch(config.identifyLinkEndpoint, {
+                                method: 'POST',
+                                body: body,
+                                keepalive: true,
+                                credentials: 'omit',
+                                headers: { 'Content-Type': 'application/json', 'X-SDK-Key': config.sdkKey }
+                            })['catch'](function() { /* noop */ });
+                            return;
+                        }
+                        var xhr = new XMLHttpRequest();
+                        xhr.open('POST', config.identifyLinkEndpoint, true);
+                        xhr.setRequestHeader('Content-Type', 'application/json');
+                        xhr.setRequestHeader('X-SDK-Key', config.sdkKey);
+                        xhr.send(body);
+                    } catch (e) { /* never break the store */ }
+                },
+
                 // Internal: Validate email
                 _isValidEmail: function(email) {
                     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -971,6 +1047,9 @@ class Joryio_Identity {
                 // device starts anonymous. Changed, or this visitor id belongs
                 // to a customer: page events wait until the visitor check
                 // says who this is.
+                // 1.6.44: first, before anything reads the URL - jr_t out of
+                // the address bar, held in this closure only.
+                var clickToken = joryio._takeClickToken();
                 var signIn = joryio._getCookie(config.loginCookie) || '';
                 var seen = null;
                 try { seen = localStorage.getItem('joryio_li_seen'); } catch (e) { /* noop */ }
@@ -980,9 +1059,9 @@ class Joryio_Identity {
 
                 // Track page view
                 joryio.track('page_view', {
-                    url: window.location.href,
+                    url: joryio._withoutClickToken(window.location.href),
                     title: document.title,
-                    referrer: document.referrer
+                    referrer: joryio._withoutClickToken(document.referrer)
                 });
 
                 // Capture UTM parameters
@@ -1092,6 +1171,15 @@ class Joryio_Identity {
                 // never by email), asked for without the page saying who is
                 // signed in. A guest's typed email lives in their own cookie.
                 joryio._checkVisitor();
+                // 1.6.44: the click-link token is sent for a guest only, once
+                // the visitor check has answered (after a log out the visitor
+                // id is already the new one). Signed in, or no answer: not sent.
+                if (clickToken) {
+                    joryio._whenVisitorKnown(function(v) {
+                        if (v && v.loggedIn === false && !v.unknown) joryio._sendClickToken(clickToken);
+                        clickToken = null;
+                    });
+                }
                 var storedEmail = joryio._getCookie('joryio_email');
                 if (storedEmail) {
                     joryio.identify(storedEmail);

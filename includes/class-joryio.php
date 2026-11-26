@@ -114,6 +114,20 @@ final class Joryio {
     public $web_sdk;
 
     /**
+     * Server-side page edits: the edits that are the same for every visitor, in the HTML (1.6.45)
+     *
+     * @var Joryio_Page_Edits_Buffer
+     */
+    public $page_edits;
+
+    /**
+     * Page-cache purge on Joryio's push and poll (1.6.48)
+     *
+     * @var Joryio_Page_Cache_Sync
+     */
+    public $page_cache_sync;
+
+    /**
      * Website forms: Contact Form 7 and Elementor Pro (1.6.0)
      *
      * @var Joryio_Forms
@@ -162,6 +176,11 @@ final class Joryio {
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-consent.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-coupons.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-web-sdk.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-server-page-edits.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-page-edits-buffer.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-cache-purge.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-page-cache.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-page-cache-sync.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-forms-payload.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-forms.php';
     }
@@ -191,9 +210,12 @@ final class Joryio {
         // request), not only with the next event.
         // 1.6.19: the tracking script and web SDK settings change the
         // snippet every cached page carries.
-        foreach (array_merge(array('joryio_inject_tracking'), array_keys(Joryio_Web_Sdk::DEFAULTS)) as $option) {
+        // 1.6.48: "Don't apply web personalization on the server" changes the HTML a cache keeps.
+        foreach (array_merge(array('joryio_inject_tracking', Joryio_Page_Edits_Buffer::OPTION_SERVER_OFF), array_keys(Joryio_Web_Sdk::DEFAULTS)) as $option) {
             add_action('update_option_' . $option, array($this, 'purge_page_caches'), 10, 0);
         }
+        // An option saved for the first time is added, not updated (the setting above has no install default).
+        add_action('add_option_' . Joryio_Page_Edits_Buffer::OPTION_SERVER_OFF, array($this, 'purge_page_caches'), 10, 0);
         // 1.6.22: "Recognise visitors by the email they type" too (same probe).
         // 1.6.24: "Track guest carts" and the abandonment time too.
         // 1.6.27: "An unticked opt-in box ... unsubscribes the person" too.
@@ -358,6 +380,12 @@ final class Joryio {
         }
         // Serves the web push service worker; see the class comment.
         $this->web_sdk = new Joryio_Web_Sdk();
+        // Page edits that are the same for every visitor, written into the HTML
+        // (checks the connection and the in-app setting per page).
+        $this->page_edits = new Joryio_Page_Edits_Buffer();
+        // 1.6.48 (D468): clear the page cache when what Joryio applies on the
+        // server changes - Joryio's signed push, and a 15-minute check.
+        $this->page_cache_sync = new Joryio_Page_Cache_Sync();
         // Contact Form 7 and Elementor Pro forms (any site).
         $this->forms = new Joryio_Forms();
 
@@ -408,6 +436,7 @@ final class Joryio {
         // Clear scheduled events
         wp_clear_scheduled_hook('joryio_check_abandoned_carts');
         wp_clear_scheduled_hook('joryio_cleanup_old_carts');
+        Joryio_Page_Cache_Sync::unschedule();
 
         // Flush rewrite rules (deactivation only).
         flush_rewrite_rules();
@@ -792,28 +821,11 @@ final class Joryio {
      * 2026-10-31, Breeze). Each call is made only when that plugin is active.
      */
     public function purge_page_caches() {
-        try {
-            // These are the cache plugins' own hooks, so they carry their prefixes.
-            // phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-            do_action('breeze_clear_all_cache');      // Breeze (Cloudways)
-            do_action('litespeed_purge_all');         // LiteSpeed Cache
-            do_action('wpfc_clear_all_cache');        // WP Fastest Cache
-            // phpcs:enable
-            if (function_exists('rocket_clean_domain')) {
-                rocket_clean_domain();                // WP Rocket
-            }
-            if (function_exists('w3tc_flush_all')) {
-                w3tc_flush_all();                     // W3 Total Cache
-            }
-            if (function_exists('wp_cache_clear_cache')) {
-                wp_cache_clear_cache();               // WP Super Cache
-            }
-            if (function_exists('sg_cachepress_purge_cache')) {
-                sg_cachepress_purge_cache();          // SiteGround Optimizer
-            }
-            do_action('joryio_purge_page_caches');    // anything else, for a site's own code
-        } catch (\Throwable $e) {
-            $this->log('Page cache purge failed: ' . $e->getMessage(), 'warning');
+        // 1.6.48: one list of page caches (Joryio_Page_Cache), shared with
+        // the purge Joryio asks for when its server-side content changes.
+        $result = Joryio_Page_Cache::purge('all');
+        if (!empty($result['errors'])) {
+            $this->log('Page cache purge failed for ' . (int) $result['errors'] . ' cache(s)', 'warning');
         }
     }
 

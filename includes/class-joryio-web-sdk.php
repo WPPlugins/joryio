@@ -74,6 +74,17 @@ class Joryio_Web_Sdk {
     /** The hosted service worker the store-origin stub imports. */
     const SW_IMPORT_URL = 'https://sdk.joryio.com/web/1/joryio-sw.js';
 
+    /**
+     * Test switch (1.6.46): wp-config.php may define JORYIO_SDK_URL to load
+     * another build of the hosted SDK - an SDK beta, e.g.
+     * define('JORYIO_SDK_URL', 'https://sdk.joryio.com/web/1.4.0-beta.4/joryio.min.js');
+     * It is honoured ONLY when it matches this pattern (the SDK host, one
+     * versioned folder, joryio.min.js), so it can never point anywhere else;
+     * any other value is ignored and SDK_URL is used. The service worker
+     * import comes from the same folder. Same rule on Magento and PrestaShop.
+     */
+    const SDK_URL_OVERRIDE_PATTERN = '#^https://sdk\.joryio\.com/web/[A-Za-z0-9._-]+/joryio\.min\.js$#D'; // D: $ is the very end (no trailing newline)
+
     /** Where the SDK registers the service worker (its fixed default). */
     const SW_PATH = '/joryio-sw.js';
 
@@ -126,6 +137,60 @@ class Joryio_Web_Sdk {
     }
 
     /**
+     * A JORYIO_SDK_URL value, when it is an allowed SDK address; else null.
+     *
+     * @param mixed $value
+     * @return string|null
+     */
+    public static function sdk_url_override($value) {
+        if (!is_string($value) || !preg_match(self::SDK_URL_OVERRIDE_PATTERN, $value)) {
+            return null;
+        }
+        // "." and ".." are not versions (and would leave the folder).
+        $folder = basename(dirname($value));
+        return ($folder === '.' || $folder === '..') ? null : $value;
+    }
+
+    /**
+     * The SDK address the storefront loads: an allowed override, else SDK_URL.
+     *
+     * @param mixed $override the JORYIO_SDK_URL value, or null
+     * @return string
+     */
+    public static function sdk_url($override = null) {
+        $allowed = self::sdk_url_override($override);
+        return $allowed !== null ? $allowed : self::SDK_URL;
+    }
+
+    /**
+     * The hosted service worker next to an SDK address (the same folder).
+     *
+     * @param string $sdk_url from sdk_url()
+     * @return string
+     */
+    public static function sw_import_url($sdk_url) {
+        return $sdk_url === self::SDK_URL ? self::SW_IMPORT_URL : substr($sdk_url, 0, strrpos($sdk_url, '/') + 1) . 'joryio-sw.js';
+    }
+
+    /**
+     * The JORYIO_SDK_URL constant as defined in wp-config.php, or null.
+     *
+     * @return mixed
+     */
+    public static function configured_override() {
+        return defined('JORYIO_SDK_URL') ? constant('JORYIO_SDK_URL') : null;
+    }
+
+    /**
+     * The SDK address in use on this site (JORYIO_SDK_URL when allowed).
+     *
+     * @return string
+     */
+    public static function active_sdk_url() {
+        return self::sdk_url(self::configured_override());
+    }
+
+    /**
      * The regional Joryio API origin, without a trailing slash or "/api".
      *
      * @param string $api_endpoint e.g. https://api-eu1.joryio.com or .../api/
@@ -146,9 +211,10 @@ class Joryio_Web_Sdk {
      * @param string $api_endpoint the store's regional API host
      * @param string $sdk_key
      * @param array  $settings from settings()
+     * @param string|null $sdk_url from sdk_url(); null = SDK_URL
      * @return array|null {src, init}
      */
-    public static function snippet_config($api_endpoint, $sdk_key, array $settings) {
+    public static function snippet_config($api_endpoint, $sdk_key, array $settings, $sdk_url = null) {
         $base = self::api_base($api_endpoint);
         if ($base === '' || empty($sdk_key)) {
             return null;
@@ -158,7 +224,7 @@ class Joryio_Web_Sdk {
         }
 
         return array(
-            'src' => self::SDK_URL,
+            'src' => $sdk_url === null ? self::SDK_URL : self::sdk_url($sdk_url),
             'init' => array(
                 'sdkKey' => (string) $sdk_key,
                 'apiEndpoint' => $base . '/api',
@@ -182,9 +248,10 @@ class Joryio_Web_Sdk {
      * The service worker body served from the store's origin.
      *
      * @param bool $web_push
+     * @param string|null $import_url from sw_import_url(); null = SW_IMPORT_URL
      * @return string
      */
-    public static function service_worker_script($web_push) {
+    public static function service_worker_script($web_push, $import_url = null) {
         if (!$web_push) {
             // Web push turned off: a browser that registered the worker earlier
             // fetches this on its next update check and removes itself.
@@ -192,8 +259,13 @@ class Joryio_Web_Sdk {
                 . "self.addEventListener('install', function () { self.skipWaiting(); });\n"
                 . "self.addEventListener('activate', function (e) { e.waitUntil(self.registration.unregister()); });\n";
         }
+        $import = self::SW_IMPORT_URL;
+        // Only an address derived from an allowed SDK address (never free text).
+        if (is_string($import_url) && $import_url !== '' && self::sdk_url_override(substr($import_url, 0, strrpos($import_url, '/') + 1) . 'joryio.min.js') !== null) {
+            $import = $import_url;
+        }
         return "// Joryio web push service worker (Joryio WordPress plugin).\n"
-            . "importScripts('" . self::SW_IMPORT_URL . "');\n";
+            . "importScripts('" . $import . "');\n";
     }
 
     /**
@@ -275,7 +347,7 @@ class Joryio_Web_Sdk {
      * @return array|null
      */
     public static function storefront_config($sdk_key) {
-        return self::snippet_config(joryio()->get_api_endpoint(), $sdk_key, self::current_settings());
+        return self::snippet_config(joryio()->get_api_endpoint(), $sdk_key, self::current_settings(), self::active_sdk_url());
     }
 
     /**
@@ -312,7 +384,7 @@ class Joryio_Web_Sdk {
         // every time so turning web push off reaches them at the next check.
         header('Cache-Control: no-cache, max-age=0');
         header('X-Content-Type-Options: nosniff');
-        echo self::service_worker_script($on); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a fixed JavaScript body built from constants, not HTML
+        echo self::service_worker_script($on, self::sw_import_url(self::active_sdk_url())); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- a fixed JavaScript body built from constants, not HTML
         exit;
     }
 

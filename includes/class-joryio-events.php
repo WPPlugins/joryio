@@ -822,6 +822,13 @@ class Joryio_Events {
             if (empty($value)) {
                 $value = $this->read_cookie($cookie_name);
             }
+            // 1.6.44: never the click-link token (jr_t). WooCommerce's own
+            // order attribution records the session's entry URL as its
+            // script read it, which can be before the storefront script
+            // took jr_t out of the address bar.
+            if (!empty($value) && $out_key === 'landingSite' && is_string($value) && class_exists('Joryio_Attribution_Params')) {
+                $value = Joryio_Attribution_Params::without_click_token($value);
+            }
             if (!empty($value)) {
                 $attribution[$out_key] = $value;
             }

@@ -187,6 +187,12 @@ class Joryio_Settings {
             ));
         }
 
+        // 1.6.48: "Don't apply web personalization on the server" (off by default).
+        register_setting(self::settings_group('in-app'), Joryio_Page_Edits_Buffer::OPTION_SERVER_OFF, array(
+            'sanitize_callback' => 'rest_sanitize_boolean',
+            'default' => false,
+        ));
+
         // Store settings exist only on a store. Registered settings missing from
         // a saved form are written as empty by WordPress, so a site without
         // WooCommerce (whose page has no store tabs) must not register them.
@@ -318,6 +324,28 @@ class Joryio_Settings {
             if ($disconnect_notice) {
                 delete_transient(self::DISCONNECT_NOTICE_TRANSIENT . get_current_user_id());
                 echo '<div class="notice notice-warning"><p>' . esc_html($disconnect_notice) . '</p></div>';
+            }
+            // Test switch (1.6.46): JORYIO_SDK_URL in wp-config.php (Joryio_Web_Sdk::SDK_URL_OVERRIDE_PATTERN).
+            $sdk_override = Joryio_Web_Sdk::configured_override();
+            if ($sdk_override !== null) {
+                $sdk_allowed = Joryio_Web_Sdk::sdk_url_override($sdk_override);
+                if ($sdk_allowed !== null) {
+                    echo '<div class="notice notice-info"><p>';
+                    printf(
+                        /* translators: %s: the Joryio web SDK address set in wp-config.php */
+                        esc_html__('Loading Joryio SDK from %s (JORYIO_SDK_URL)', 'joryio'),
+                        '<code>' . esc_html($sdk_allowed) . '</code>'
+                    );
+                    echo '</p></div>';
+                } else {
+                    echo '<div class="notice notice-warning"><p>';
+                    printf(
+                        /* translators: %s: the address pattern JORYIO_SDK_URL must match */
+                        esc_html__('JORYIO_SDK_URL in wp-config.php is ignored: it must be an address like %s. The standard Joryio SDK is loaded.', 'joryio'),
+                        '<code>https://sdk.joryio.com/web/&lt;version&gt;/joryio.min.js</code>'
+                    );
+                    echo '</p></div>';
+                }
             }
             ?>
             <nav class="nav-tab-wrapper joryio-tabs" aria-label="<?php esc_attr_e('Joryio settings', 'joryio'); ?>">
@@ -818,6 +846,24 @@ class Joryio_Settings {
                         </td>
                     </tr>
                     <tr>
+                        <th scope="row"><?php esc_html_e('Web personalization', 'joryio'); ?></th>
+                        <td>
+                            <label>
+                                <input type="checkbox" name="<?php echo esc_attr(Joryio_Page_Edits_Buffer::OPTION_SERVER_OFF); ?>" value="1" <?php checked(!Joryio_Server_Page_Edits::runs_on_server(get_option(Joryio_Page_Edits_Buffer::OPTION_SERVER_OFF, false))); ?>>
+                                <?php esc_html_e("Don't apply web personalization on the server", 'joryio'); ?>
+                            </label>
+                            <p class="description">
+                                <?php esc_html_e("Use this if a page cache or another plugin clashes with changes made on the server. Joryio's script still applies them in the browser.", 'joryio'); ?>
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><?php esc_html_e('Page cache', 'joryio'); ?></th>
+                        <td>
+                            <?php self::render_page_cache_status(); ?>
+                        </td>
+                    </tr>
+                    <tr>
                         <th scope="row"><?php esc_html_e('Web push', 'joryio'); ?></th>
                         <td>
                             <label>
@@ -1288,5 +1334,47 @@ class Joryio_Settings {
         }
         /* translators: %s: why the test failed */
         wp_send_json_error(array('message' => sprintf(__('Connection failed: %s', 'joryio'), $reason)));
+    }
+
+    /**
+     * 1.6.48 (D468): the page cache found on this site, the last purge Joryio
+     * asked for, and the notice when the cache cannot be cleared automatically.
+     */
+    public static function render_page_cache_status() {
+        $status = Joryio_Page_Cache_Sync::status(Joryio_Page_Cache::detect(), get_option(Joryio_Page_Cache_Sync::OPTION_LAST, null));
+        echo '<p>';
+        if ($status['caches']) {
+            /* translators: %s: names of the page-cache plugins found, comma separated */
+            echo esc_html(sprintf(__('Detected: %s', 'joryio'), implode(', ', $status['caches'])));
+        } else {
+            esc_html_e('No page cache detected.', 'joryio');
+        }
+        echo '</p>';
+        if ($status['notice'] !== null) {
+            echo '<p class="notice notice-warning inline" style="padding:6px 12px;">' . esc_html(__("Your page cache can't be cleared automatically - clear it after publishing", 'joryio')) . '</p>';
+        }
+        $last = $status['last'];
+        echo '<p class="description">';
+        if ($last === null) {
+            esc_html_e('Joryio has not cleared the page cache yet. It does so when a Web personalization or placement change affects the pages this site writes on the server.', 'joryio');
+        } else {
+            $results = array(
+                'all' => __('the whole page cache was cleared', 'joryio'),
+                'urls' => __('the changed pages were cleared', 'joryio'),
+                'none' => __('nothing on this site needed clearing', 'joryio'),
+                'stale' => __('an outdated request was ignored', 'joryio'),
+            );
+            $purged = isset($last['purged'], $results[$last['purged']]) ? $results[$last['purged']] : $results['none'];
+            if (!empty($last['caches']) && empty($last['autoClear']) && $last['purged'] !== 'none' && $last['purged'] !== 'stale') {
+                $purged .= ' ' . __('(partly - see above)', 'joryio');
+            }
+            echo esc_html(sprintf(
+                /* translators: 1: date and time, 2: what was cleared */
+                __('Last cleared by Joryio: %1$s - %2$s.', 'joryio'),
+                wp_date(get_option('date_format') . ' ' . get_option('time_format'), (int) $last['at']),
+                $purged
+            ));
+        }
+        echo '</p>';
     }
 }

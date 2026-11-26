@@ -87,6 +87,37 @@ class Joryio_Attribution_Params {
     }
 
     /**
+     * $url without its `jr_t` query parameter(s) - the click-link token
+     * Joryio's click redirect adds (1.6.44), a credential that is never
+     * stored or forwarded. Every other byte of the URL is kept as it was.
+     *
+     * @param string $url
+     * @return string
+     */
+    public static function without_click_token($url) {
+        $url = (string) $url;
+        $hash = strpos($url, '#');
+        $fragment = $hash === false ? '' : substr($url, $hash);
+        $base = $hash === false ? $url : substr($url, 0, $hash);
+        $q = strpos($base, '?');
+        if ($q === false) {
+            return $url;
+        }
+        $pairs = explode('&', substr($base, $q + 1));
+        $kept = array();
+        foreach ($pairs as $pair) {
+            $eq = strpos($pair, '=');
+            if (urldecode($eq === false ? $pair : substr($pair, 0, $eq)) !== 'jr_t') {
+                $kept[] = $pair;
+            }
+        }
+        if (count($kept) === count($pairs)) {
+            return $url;
+        }
+        return substr($base, 0, $q) . ($kept ? '?' . implode('&', $kept) : '') . $fragment;
+    }
+
+    /**
      * Write the joryio_* cookies the order event reads, server-side - so they
      * are set even when the landing page is served from a page cache.
      *
