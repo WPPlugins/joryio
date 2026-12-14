@@ -47,6 +47,8 @@ class Joryio_Settings {
         add_action('admin_enqueue_scripts', array($this, 'enqueue_admin_scripts'));
         add_action('wp_ajax_joryio_connect', array($this, 'ajax_connect'));
         add_action('wp_ajax_joryio_disconnect', array($this, 'ajax_disconnect'));
+        // 1.6.49 (D190): "Retry now" for the event queue.
+        add_action('admin_post_joryio_retry_event_queue', array($this, 'retry_event_queue'));
         add_action('wp_ajax_joryio_test_connection', array($this, 'ajax_test_connection'));
         // 1.6.35: wp-admin/options.php asks for manage_options on every
         // settings group unless told otherwise; the page itself is for
@@ -456,6 +458,7 @@ class Joryio_Settings {
                         <?php esc_html_e('This site has no API key saved, so nothing reaches Joryio. A settings save in an earlier version of the plugin cleared it. Click Disconnect, then connect again with your API key from Joryio.', 'joryio'); ?>
                     </p>
                 <?php endif; ?>
+                <?php self::render_event_queue_status(); ?>
                 <p class="joryio-actions">
                     <button type="button" id="joryio-test-connection" class="button button-secondary">
                         <?php esc_html_e('Test connection', 'joryio'); ?>
@@ -980,6 +983,8 @@ class Joryio_Settings {
 
         // The snippet appears on every page now: cached pages built without it must go.
         joryio()->purge_page_caches();
+        // 1.6.49 (D190): a refused-key stop or an outage pause ends; waiting events go next.
+        Joryio_Event_Delivery::instance()->resume();
 
         wp_send_json_success(array(
             'message' => __('Successfully connected to Joryio!', 'joryio'),
@@ -1190,6 +1195,9 @@ class Joryio_Settings {
         }
 
         $reached = $this->notify_joryio_disconnect(joryio()->get_api_key());
+        // 1.6.49 (D190): events still waiting are set aside, never sent to
+        // the next workspace; Retry now after reconnecting sends them.
+        Joryio_Event_Delivery::instance()->set_aside_on_disconnect();
 
         // Clear settings
         delete_option('joryio_api_key');
@@ -1322,6 +1330,8 @@ class Joryio_Settings {
         // 1.6.19: the key alone is not the connection - validate answers 200
         // for a key whose store Joryio has disconnected too.
         if ($status_code === 200 && (!is_array($body) || !array_key_exists('connected', $body) || $body['connected'])) {
+            // 1.6.49 (D190): a passing test ends the queue's pause or refused-key stop.
+            Joryio_Event_Delivery::instance()->resume();
             wp_send_json_success(array('message' => __('Connection is working.', 'joryio')));
         }
         if ($status_code === 200) {
@@ -1334,6 +1344,62 @@ class Joryio_Settings {
         }
         /* translators: %s: why the test failed */
         wp_send_json_error(array('message' => sprintf(__('Connection failed: %s', 'joryio'), $reason)));
+    }
+
+    /**
+     * 1.6.49 (D190): "Retry now" - every waiting and undelivered event is sent again.
+     */
+    public function retry_event_queue() {
+        if (!current_user_can(joryio()->admin_capability())) {
+            wp_die(esc_html__('Permission denied.', 'joryio'));
+        }
+        check_admin_referer('joryio_retry_event_queue');
+        Joryio_Event_Delivery::instance()->retry_now();
+        wp_safe_redirect(add_query_arg('joryio_queue_retried', '1', joryio()->settings_url()));
+        exit;
+    }
+
+    /**
+     * 1.6.49 (D190): the event queue on the Connection tab - events waiting,
+     * retrying and not delivered, the last error, and "Retry now". Nothing
+     * shows while every event is delivered.
+     */
+    public static function render_event_queue_status() {
+        $queue = new Joryio_Event_Queue();
+        $stats = $queue->stats();
+        $blocked = $queue->get_state(Joryio_Event_Queue::STATE_AUTH_BLOCKED);
+        $paused_until = (int) $queue->get_state(Joryio_Event_Queue::STATE_PAUSED_UNTIL);
+        if ($stats['pending'] === 0 && $stats['dead'] === 0 && $blocked === null) {
+            return;
+        }
+        echo '<div class="joryio-event-queue" id="joryio-event-queue">';
+        echo '<p><strong>' . esc_html__('Event delivery:', 'joryio') . '</strong> ';
+        echo esc_html(sprintf(
+            /* translators: 1: events waiting, 2: of those, events being retried, 3: events not delivered */
+            __('%1$d waiting (%2$d retrying), %3$d not delivered.', 'joryio'),
+            $stats['pending'],
+            $stats['retrying'],
+            $stats['dead']
+        ));
+        echo '</p>';
+        if ($blocked !== null) {
+            echo '<p class="description joryio-warning">' . esc_html__('Joryio refused the API key, so events are kept and not sent. Click Disconnect, then connect again with the key from Joryio.', 'joryio') . '</p>';
+        } elseif ($paused_until > time()) {
+            echo '<p class="description">' . esc_html__('Joryio could not be reached. Waiting events are sent again automatically, for up to 7 days.', 'joryio') . '</p>';
+        }
+        $last_error = $queue->get_state(Joryio_Event_Queue::STATE_LAST_ERROR);
+        if ($last_error === null) {
+            $last_error = $stats['last_dead_error'];
+        }
+        if ($last_error !== null) {
+            echo '<p class="description">' . esc_html__('Last error:', 'joryio') . ' ' . esc_html($last_error) . '</p>';
+        }
+        echo '<form method="post" action="' . esc_url(admin_url('admin-post.php')) . '">';
+        echo '<input type="hidden" name="action" value="joryio_retry_event_queue">';
+        wp_nonce_field('joryio_retry_event_queue');
+        echo '<button type="submit" class="button button-secondary" id="joryio-retry-event-queue">' . esc_html__('Retry now', 'joryio') . '</button>';
+        echo '</form>';
+        echo '</div>';
     }
 
     /**

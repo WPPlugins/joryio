@@ -333,8 +333,8 @@ class Joryio_Events {
      * 1.6.28 (D310), shutdown: send this request's cart updates. The response
      * is finished first where the server allows it (PHP-FPM, LiteSpeed), so
      * the shopper never waits for Joryio; otherwise the send is held to
-     * CART_SEND_TIMEOUT_WAITING seconds. A failure is retried through
-     * WP-Cron (joryio_send_event, attempt 2 of 3).
+     * CART_SEND_TIMEOUT_WAITING seconds. A failure goes to the durable
+     * queue (1.6.49, Joryio_Event_Delivery) and is retried from there.
      */
     public function flush_pending_carts() {
         $carts = $this->pending_carts;
@@ -407,13 +407,20 @@ class Joryio_Events {
      * @return int Events delivered.
      */
     public static function run_due_queued($limit = self::DUE_QUEUE_BATCH) {
+        // 1.6.49 (D190): first the retries waiting in the durable queue
+        // (oldest first, in order per cart session), then the first tries
+        // still on WP-Cron - so a cart's older failed update lands first.
+        $flushed = 0;
+        if (class_exists('Joryio_Event_Delivery') && joryio()->is_connected()) {
+            $flushed = Joryio_Event_Delivery::instance()->flush();
+        }
         if (!function_exists('wp_get_ready_cron_jobs')) {
-            return 0;
+            return $flushed;
         }
         // The events due now, by time (WordPress 5.1+).
         $crons = wp_get_ready_cron_jobs();
         if (!is_array($crons)) {
-            return 0;
+            return $flushed;
         }
         ksort($crons);
         $done = 0;
@@ -439,7 +446,7 @@ class Joryio_Events {
             }
         }
 
-        return $done;
+        return $flushed + $done;
     }
 
     /**
@@ -1233,86 +1240,22 @@ class Joryio_Events {
 // Hook for processing scheduled events
 // 1.6.28: $timeout - a cart update sent from the shopper's request
 // (Joryio_Events::flush_pending_carts) is held shorter while they wait.
+// 1.6.49 (D190): $attempt is no longer used - an event that is not delivered
+// goes to the durable queue (Joryio_Event_Delivery, Joryio_Event_Queue) and
+// is retried with backoff for 7 days, the Magento extension's policy, instead
+// of twice more and then dropped. Events a 1.6.48 install scheduled with an
+// attempt number still run through here.
 add_action('joryio_send_event', function($event_type, $data, $attempt = 0, $timeout = 15) {
+    if (!joryio()->is_connected() || !is_array($data)) {
+        return;
+    }
+    Joryio_Event_Delivery::instance()->send((string) $event_type, $data, (int) $timeout);
+}, 10, 4);
+
+// 1.6.49 (D190): the queue's own WP-Cron event, scheduled only while events wait.
+add_action('joryio_flush_event_queue', function() { // Joryio_Event_Delivery::FLUSH_HOOK
     if (!joryio()->is_connected()) {
         return;
     }
-
-    $endpoint_map = array(
-        'cart' => '/api/woocommerce/plugin/cart',
-        'cart_abandoned' => '/api/woocommerce/plugin/cart/abandon',
-        'cart_recovered' => '/api/woocommerce/plugin/cart/recovered',
-        'identity' => '/api/woocommerce/plugin/identity',
-        'order' => '/api/woocommerce/plugin/order',
-        'order_updated' => '/api/woocommerce/plugin/order',
-        'product' => '/api/woocommerce/plugin/product',
-        'customer' => '/api/woocommerce/plugin/customer',
-        // Contact Form 7 / Elementor submissions (Joryio_Forms, 1.6.0). The
-        // payload carries its idempotencyKey, so a retry is processed once.
-        'form_submission' => '/api/woocommerce/plugin/form-submission',
-        // A checkout consent box change (1.6.13, record consent immediately).
-        'consent' => '/api/woocommerce/plugin/consent',
-    );
-
-    $endpoint = $endpoint_map[$event_type] ?? null;
-    if (!$endpoint) {
-        joryio()->log("Unknown event type: $event_type", 'warning');
-        return;
-    }
-
-    // A checkout change a newer change of the same box superseded (this one
-    // waited for a retry): the newer one is what counts - a tick retried
-    // after its own untick must never land last.
-    if ($event_type === 'consent' && class_exists('Joryio_Consent') && !Joryio_Consent::is_current_change($data)) {
-        joryio()->log('Checkout consent change superseded by a newer one; not sent', 'debug');
-        return;
-    }
-
-    $api_key = joryio()->get_api_key();
-    $url = joryio()->get_api_endpoint() . $endpoint;
-
-    $response = wp_remote_post($url, array(
-        'timeout' => max(1, (int) $timeout),
-        'headers' => joryio()->api_headers($api_key, array('Content-Type' => 'application/json')),
-        'body' => wp_json_encode($data),
-    ));
-
-    // Reschedule a single retry for transient failures (network error or 5xx).
-    // 4xx are logged but not retried — a rejected payload won't succeed on replay.
-    $max_attempts = 3;
-    $reschedule = function() use ($event_type, $data, $attempt, $max_attempts) {
-        if ($attempt + 1 < $max_attempts) {
-            wp_schedule_single_event(
-                time() + (5 * MINUTE_IN_SECONDS),
-                'joryio_send_event',
-                array($event_type, $data, $attempt + 1)
-            );
-        }
-    };
-
-    if (is_wp_error($response)) {
-        joryio()->log(
-            "Failed to send $event_type event (attempt " . ($attempt + 1) . "): " . $response->get_error_message(),
-            'error'
-        );
-        $reschedule();
-        return;
-    }
-
-    $status_code = wp_remote_retrieve_response_code($response);
-    // 1.6.21: a delivered customer is remembered (the signed customer proof
-    // is handed out once Joryio holds the customer id).
-    if ($event_type === 'customer' && $status_code >= 200 && $status_code < 300 && isset($data['externalId'])) {
-        Joryio_Events::mark_customer_synced($data['externalId']);
-    }
-    if ($status_code >= 400) {
-        $body = wp_remote_retrieve_body($response);
-        joryio()->log(
-            "Failed to send $event_type event (attempt " . ($attempt + 1) . "): HTTP $status_code — $body",
-            'error'
-        );
-        if ($status_code >= 500) {
-            $reschedule();
-        }
-    }
-}, 10, 4);
+    Joryio_Event_Delivery::instance()->flush();
+});

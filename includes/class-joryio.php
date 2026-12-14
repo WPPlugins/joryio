@@ -172,6 +172,9 @@ final class Joryio {
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-customer-proof.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-identity.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-product-data.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-retry-policy.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-event-queue.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-event-delivery.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-events.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-consent.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-coupons.php';
@@ -402,6 +405,11 @@ final class Joryio {
         if ($this->is_connected() && $this->get_api_key() === '') {
             add_action('admin_notices', array($this, 'missing_api_key_notice'));
         }
+        // 1.6.49 (D190): Joryio refused the key while sending an event - the
+        // queue keeps every event and sends nothing until the site reconnects.
+        if (function_exists('is_admin') && is_admin() && $this->is_connected()) {
+            add_action('admin_notices', array($this, 'event_queue_blocked_notice'));
+        }
 
         // Plugin initialized action
         do_action('joryio_init');
@@ -437,6 +445,8 @@ final class Joryio {
         wp_clear_scheduled_hook('joryio_check_abandoned_carts');
         wp_clear_scheduled_hook('joryio_cleanup_old_carts');
         Joryio_Page_Cache_Sync::unschedule();
+        // 1.6.49: the queue's flush; rows stay and are delivered after reactivation.
+        wp_clear_scheduled_hook(Joryio_Event_Delivery::FLUSH_HOOK);
 
         // Flush rewrite rules (deactivation only).
         flush_rewrite_rules();
@@ -491,6 +501,8 @@ final class Joryio {
             }
             // 1.6.17: the restore links table (CREATE TABLE IF NOT EXISTS).
             $this->create_restore_links_table();
+            // 1.6.49 (D190): the durable event queue (CREATE TABLE IF NOT EXISTS).
+            Joryio_Event_Queue::create_table();
             update_option('joryio_db_version', JORYIO_VERSION);
         } catch (Exception $e) {
             $this->log('Carts table upgrade failed: ' . $e->getMessage(), 'error');
@@ -542,6 +554,7 @@ final class Joryio {
         require_once ABSPATH . 'wp-admin/includes/upgrade.php';
         dbDelta($sql);
         $this->create_restore_links_table();
+        Joryio_Event_Queue::create_table();
 
         // Store database version
         update_option('joryio_db_version', JORYIO_VERSION);
@@ -795,6 +808,27 @@ final class Joryio {
         <div class="notice notice-error" id="joryio-missing-key-notice">
             <p>
                 <?php esc_html_e('Joryio: this site has no API key saved, so orders, customers and signed-in shoppers do not reach Joryio. Open the Joryio settings, click Disconnect, then connect again with your API key from Joryio.', 'joryio'); ?>
+                <a href="<?php echo esc_url($this->settings_url()); ?>"><?php esc_html_e('Joryio settings', 'joryio'); ?></a>
+            </p>
+        </div>
+        <?php
+    }
+
+    /**
+     * 1.6.49 (D190): the event queue stopped because Joryio refused the API key.
+     */
+    public function event_queue_blocked_notice() {
+        if (!$this->show_notice_here()) {
+            return;
+        }
+        $queue = new Joryio_Event_Queue();
+        if ($queue->get_state(Joryio_Event_Queue::STATE_AUTH_BLOCKED) === null) {
+            return;
+        }
+        ?>
+        <div class="notice notice-error" id="joryio-event-queue-blocked-notice">
+            <p>
+                <?php esc_html_e('Joryio: Joryio refused this site\'s API key (the store was disconnected in Joryio, or a new key was generated). Orders, carts and customers are kept on this site and not sent. Open the Joryio settings, click Disconnect, then connect again with your API key from Joryio.', 'joryio'); ?>
                 <a href="<?php echo esc_url($this->settings_url()); ?>"><?php esc_html_e('Joryio settings', 'joryio'); ?></a>
             </p>
         </div>

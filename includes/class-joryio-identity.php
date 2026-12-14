@@ -212,13 +212,12 @@ class Joryio_Identity {
                     $category_names = wp_list_pluck($product_terms, 'name');
                 }
 
-                // `id` is kept for anything already reading it; `productId`
-                // (string) is the name the other store snippets and the
-                // add_to_cart event use. Stock: for a variable product the
-                // parent is in stock when any variation is.
+                // 1.6.50: the names Joryio stores and the SDKs send
+                // (product_id, in_stock, stock_status); Joryio still renames
+                // the camelCase names older versions sent. Stock: for a
+                // variable product the parent is in stock when any variation is.
                 $config['product'] = array(
-                    'id' => $product->get_id(),
-                    'productId' => (string) $product->get_id(),
+                    'product_id' => (string) $product->get_id(),
                     'name' => $product->get_name(),
                     'price' => (float) $product->get_price(),
                     'currency' => get_woocommerce_currency(),
@@ -226,8 +225,8 @@ class Joryio_Identity {
                     'url' => get_permalink($product->get_id()),
                     'image' => wp_get_attachment_url($product->get_image_id()),
                     'categories' => $category_names,
-                    'inStock' => (bool) $product->is_in_stock(),
-                    'stockStatus' => Joryio_Storefront_Queue::stock_status($product->get_stock_status()),
+                    'in_stock' => (bool) $product->is_in_stock(),
+                    'stock_status' => Joryio_Storefront_Queue::stock_status($product->get_stock_status()),
                 );
             }
         }
@@ -265,6 +264,16 @@ class Joryio_Identity {
                 'cartTotal' => (float) WC()->cart->get_total('edit'),
                 'itemCount' => WC()->cart->get_cart_contents_count(),
             );
+            // 1.6.50: the cart's lines, so Checkout Started names the
+            // products (Joryio stores the same lines for every sender).
+            $lines = self::checkout_cart_lines();
+            if ($lines !== null) {
+                $config['checkout']['items'] = $lines['items'];
+                $config['checkout']['product_ids'] = $lines['product_ids'];
+                if (!empty($lines['items_truncated'])) {
+                    $config['checkout']['items_truncated'] = true;
+                }
+            }
         }
 
         // 1.6.7: printed through wp_print_inline_script_tag() (WordPress 5.7+),
@@ -277,6 +286,73 @@ class Joryio_Identity {
             'use strict';
 
             var config = <?php echo wp_json_encode($config); ?>;
+
+            // ---- joryio page mirror (docs/ECOMMERCE_PARITY.md row 106; the same block in every store snippet) ----
+            // Each storefront event this snippet records is shown to the page's web
+            // SDK as a RECORDED event: the stored canonical name and event id, so
+            // in-app / on-site event triggers and progress bars react at once, and it
+            // is never sent a second time (track(name, props, { recorded: true })).
+            // An SDK without recorded events gets nothing: it would send the copy.
+            var JORYIO_PAGE_EVENT_NAMES = {
+                page_view: 'Page Viewed',
+                product_viewed: 'Product Viewed',
+                collection_viewed: 'Product List Viewed',
+                search_submitted: 'Products Searched',
+                add_to_cart: 'Product Added',
+                remove_from_cart: 'Product Removed',
+                cart_viewed: 'Cart Viewed',
+                cart_updated: 'Cart Updated',
+                checkout_started: 'Checkout Started'
+            };
+            var JORYIO_CART_EVENTS = { add_to_cart: 1, remove_from_cart: 1, cart_viewed: 1, cart_updated: 1, checkout_started: 1 };
+            function joryioPageMirror(getSdk) {
+                var held = [];
+                var cart = null;
+                var ready = function () {
+                    var sdk = null;
+                    try { sdk = getSdk(); } catch (e) { sdk = null; }
+                    return sdk && sdk.recordedEvents === true && typeof sdk.track === 'function' ? sdk : null;
+                };
+                var show = function (sdk, ev) {
+                    try { sdk.track(ev[0], ev[1], { recorded: true }); } catch (e) { /* never break the store */ }
+                };
+                var mirror = {
+                    // The cart as the store's server last stated it (value = items subtotal).
+                    cart: function (value, currency) {
+                        var n = typeof value === 'string' ? parseFloat(value) : value;
+                        if (typeof n !== 'number' || !isFinite(n) || n < 0) { return false; }
+                        var changed = !cart || cart.value !== n || cart.currency !== (currency || null);
+                        cart = { value: n, currency: currency ? String(currency) : null };
+                        return changed;
+                    },
+                    event: function (eventType, data, eventId) {
+                        try {
+                            var name = JORYIO_PAGE_EVENT_NAMES[eventType];
+                            if (!name) { return; }
+                            var props = {};
+                            var src = data || {};
+                            for (var k in src) { if (Object.prototype.hasOwnProperty.call(src, k)) { props[k] = src[k]; } }
+                            if (eventId) { props.event_id = String(eventId); }
+                            if (cart && JORYIO_CART_EVENTS[eventType] && props.cart_value == null) {
+                                props.cart_value = cart.value;
+                                if (cart.currency && !props.currency) { props.currency = cart.currency; }
+                            }
+                            var sdk = ready();
+                            if (sdk) { show(sdk, [name, props]); } else if (held.length < 20) { held.push([name, props]); }
+                        } catch (e) { /* never break the store */ }
+                    },
+                    // Call once the web SDK exists: shows what came before it.
+                    flush: function () {
+                        var sdk = ready();
+                        if (!sdk) { return; }
+                        var h = held;
+                        held = [];
+                        for (var i = 0; i < h.length; i++) { show(sdk, h[i]); }
+                    }
+                };
+                return mirror;
+            }
+            // ---- end joryio page mirror ----
 
             // Joryio tracking object
             window.joryio = window.joryio || {
@@ -435,6 +511,7 @@ class Joryio_Identity {
                 // no CORS preflight) with an XHR fallback.
                 track: function(event, data) {
                     try {
+                        if (this._mirror) this._mirror.event(event, data, data && data.event_id);
                         var payload = {
                             eventType: event,
                             timestamp: new Date().toISOString(),
@@ -881,17 +958,43 @@ class Joryio_Identity {
                             self._pulling = false;
                             try {
                                 var res = JSON.parse(xhr.responseText);
-                                var events = (res && res.data && res.data.events) || [];
-                                for (var i = 0; i < events.length; i++) {
-                                    if (self._once('joryio_ev_' + events[i].eventId)) {
-                                        self.track(events[i].eventType, events[i].data);
-                                    }
-                                }
+                                self._fromServerEvents(res && res.data, false);
                             } catch (e) { /* noop */ }
                         }, function() { self._pulling = false; });
                     } catch (e) {
                         self._pulling = false;
                     }
+                },
+
+                // Internal: the server's answer to joryio_pending_events - the
+                // cart as it stands (the page mirror's cart value) and the
+                // queued events, each sent once with its event id (the server
+                // drops a second copy with the same id). `cartChange`: a cart
+                // removal / quantity change, mirrored as cart_updated.
+                _fromServerEvents: function(data, cartChange) {
+                    var self = this;
+                    var cart = data && data.cart;
+                    var changed = !!(cart && self._mirror && self._mirror.cart(cart.value, cart.currency));
+                    var events = (data && data.events) || [];
+                    var sent = 0;
+                    for (var i = 0; i < events.length; i++) {
+                        if (events[i] && events[i].eventId && self._once('joryio_ev_' + events[i].eventId)) {
+                            self.track(events[i].eventType, Object.assign({}, events[i].data, { event_id: events[i].eventId }));
+                            sent++;
+                        }
+                    }
+                    if (cartChange && changed && !sent && self._mirror) self._mirror.event('cart_updated', {});
+                },
+
+                // Internal: the cart after a removal or quantity change (no
+                // server event for those): the page mirror's cart_updated.
+                _pullCart: function() {
+                    var self = this;
+                    try {
+                        self._ajax({ action: 'joryio_pending_events' }, function(xhr) {
+                            try { self._fromServerEvents((JSON.parse(xhr.responseText) || {}).data, true); } catch (e) { /* noop */ }
+                        }, function() {});
+                    } catch (e) { /* noop */ }
                 },
 
                 // Internal: true the first time a key is seen in this tab
@@ -1037,6 +1140,7 @@ class Joryio_Identity {
                     return null;
                 }
             };
+            window.joryio._mirror = window.joryio._mirror || joryioPageMirror(function() { return window.joryio.sdk; });
 
             // Initialize
             (function init() {
@@ -1132,6 +1236,9 @@ class Joryio_Identity {
                     joryio.track('checkout_started', {
                         cartTotal: config.checkout.cartTotal,
                         itemCount: config.checkout.itemCount,
+                        items: config.checkout.items,
+                        product_ids: config.checkout.product_ids,
+                        items_truncated: config.checkout.items_truncated,
                         currency: config.currency,
                         checkoutType: config.checkout.checkoutType
                     });
@@ -1144,6 +1251,8 @@ class Joryio_Identity {
                 // ...after the classic AJAX button...
                 if (typeof jQuery !== 'undefined') {
                     jQuery(document.body).on('added_to_cart', function() { joryio._pullPending(); });
+                    // Removals and quantity changes: the page mirror's cart value.
+                    jQuery(document.body).on('removed_from_cart updated_wc_div updated_cart_totals', function() { joryio._pullCart(); });
                 }
                 // ...after a Blocks button / mini-cart...
                 document.body.addEventListener('wc-blocks_added_to_cart', function() { joryio._pullPending(); });
@@ -1157,6 +1266,8 @@ class Joryio_Identity {
                             try { url = decodeURIComponent(url); } catch (e) { /* keep raw */ }
                             if (url.indexOf('wc/store') !== -1 && (url.indexOf('add-item') !== -1 || url.indexOf('batch') !== -1)) {
                                 result.then(function() { joryio._pullPending(); }, function() {});
+                            } else if (url.indexOf('wc/store') !== -1 && (url.indexOf('remove-item') !== -1 || url.indexOf('update-item') !== -1)) {
+                                result.then(function() { joryio._pullCart(); }, function() {});
                             }
                         } catch (e) { /* tracking must never break the store */ }
                         return result;
@@ -1247,6 +1358,7 @@ class Joryio_Identity {
                         };
                     }
                     joryio.sdk = new window.Joryio(init);
+                    if (joryio._mirror) joryio._mirror.flush();
                 };
                 joryio._whenSettled(function() { try {
                     // Storage blocked: the script is not even loaded.
@@ -1260,6 +1372,37 @@ class Joryio_Identity {
         <?php
         $joryio_script = (string) ob_get_clean();
         wp_print_inline_script_tag($joryio_script, array('id' => 'joryio-tracking-js'));
+    }
+
+    /**
+     * The current cart's lines for checkout_started (1.6.50), in the shape
+     * Joryio stores (Joryio_Storefront_Queue::cart_lines), or null when the
+     * cart cannot be read. The product is the parent, the variation the
+     * variant - the same ids Product Viewed and the order carry.
+     *
+     * @return array|null
+     */
+    private static function checkout_cart_lines() {
+        $cart = WC()->cart;
+        if (!$cart || !method_exists($cart, 'get_cart')) {
+            return null;
+        }
+        $lines = array();
+        foreach ((array) $cart->get_cart() as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $product = isset($item['data']) && is_object($item['data']) ? $item['data'] : null;
+            $lines[] = array(
+                'product_id' => isset($item['product_id']) ? $item['product_id'] : 0,
+                'variation_id' => isset($item['variation_id']) ? $item['variation_id'] : 0,
+                'quantity' => isset($item['quantity']) ? $item['quantity'] : 0,
+                'name' => $product && method_exists($product, 'get_name') ? $product->get_name() : null,
+                'price' => $product && method_exists($product, 'get_price') ? $product->get_price() : null,
+                'sku' => $product && method_exists($product, 'get_sku') ? $product->get_sku() : null,
+            );
+        }
+        return Joryio_Storefront_Queue::cart_lines($lines);
     }
 
     /**
@@ -1391,7 +1534,24 @@ class Joryio_Identity {
         if (!headers_sent()) {
             wc_setcookie(self::PENDING_COOKIE, '', time() - HOUR_IN_SECONDS, is_ssl(), false);
         }
-        wp_send_json_success(array('events' => $events));
+        wp_send_json_success(array('events' => $events, 'cart' => self::page_cart()));
+    }
+
+    /**
+     * The cart as it stands, for the storefront page mirror (the web SDK's
+     * cart value: progress bars, event trigger conditions on cart_value).
+     * value = the items subtotal, the figure the store's cart sync sends.
+     *
+     * @return array|null
+     */
+    public static function page_cart() {
+        if (!function_exists('WC') || !WC()->cart) {
+            return null;
+        }
+        return array(
+            'value' => (float) WC()->cart->get_subtotal(),
+            'currency' => function_exists('get_woocommerce_currency') ? get_woocommerce_currency() : null,
+        );
     }
 
     /**

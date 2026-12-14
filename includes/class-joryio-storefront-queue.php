@@ -52,9 +52,10 @@ class Joryio_Storefront_Queue {
     }
 
     /**
-     * Build the add_to_cart wire event. Property names are the ones the
-     * snippet already sent (productId, quantity) plus variantId, price,
-     * currency, name, sku and stock.
+     * Build the add_to_cart wire event. 1.6.50: the property names are the
+     * ones Joryio stores and the SDKs send (product_id, variant_id, in_stock,
+     * stock_status); Joryio still renames the camelCase names older versions
+     * sent.
      *
      * @param array $a product_id, variation_id, quantity, price, currency, name, sku, in_stock, stock_status, event_id
      * @return array|null null when there is no product id
@@ -76,15 +77,15 @@ class Joryio_Storefront_Queue {
         }
 
         $data = array(
-            'productId' => (string) $product_id,
-            'variantId' => $variation_id > 0 ? (string) $variation_id : null,
+            'product_id' => (string) $product_id,
+            'variant_id' => $variation_id > 0 ? (string) $variation_id : null,
             'quantity' => $quantity,
             'price' => isset($a['price']) && $a['price'] !== '' ? (float) $a['price'] : null,
             'currency' => !empty($a['currency']) ? (string) $a['currency'] : null,
             'name' => isset($a['name']) ? (string) $a['name'] : null,
             'sku' => isset($a['sku']) && $a['sku'] !== '' ? (string) $a['sku'] : null,
-            'inStock' => isset($a['in_stock']) ? (bool) $a['in_stock'] : null,
-            'stockStatus' => self::stock_status(isset($a['stock_status']) ? $a['stock_status'] : null),
+            'in_stock' => isset($a['in_stock']) ? (bool) $a['in_stock'] : null,
+            'stock_status' => self::stock_status(isset($a['stock_status']) ? $a['stock_status'] : null),
         );
 
         return array(
@@ -156,9 +157,87 @@ class Joryio_Storefront_Queue {
             return null;
         }
         return array(
-            'categoryId' => (string) $term_id,
-            'categoryName' => (string) $name,
+            'category_id' => (string) $term_id,
+            'category_name' => (string) $name,
             'url' => (string) $url,
         );
+    }
+
+    /** At most this many lines on an event; past it items_truncated (Joryio's own cap). */
+    const MAX_LINES = 50;
+
+    /**
+     * The cart lines of a cart / checkout event, in the shape Joryio stores
+     * and the SDKs send (1.6.50): items (product_id - the parent product,
+     * variant_id - the variation, name, price, quantity, sku), product_ids
+     * (distinct, strings), itemCount (the quantities' sum) and
+     * items_truncated past MAX_LINES lines.
+     *
+     * @param array $lines each: product_id, variation_id, name, price, quantity, sku
+     * @return array
+     */
+    public static function cart_lines(array $lines) {
+        $items = array();
+        $ids = array();
+        $distinct = array();
+        $lineCount = 0;
+        $count = 0;
+        foreach ($lines as $line) {
+            if (!is_array($line)) {
+                continue;
+            }
+            $quantity = isset($line['quantity']) ? (float) $line['quantity'] : 0;
+            $quantity = ($quantity == (int) $quantity) ? (int) $quantity : $quantity;
+            $count += $quantity;
+            $productId = isset($line['product_id']) ? (int) $line['product_id'] : 0;
+            if ($productId <= 0) {
+                continue;
+            }
+            $lineCount++;
+            // Distinct product ids of every line, up to the cap - a 60-line cart
+            // of three products still names all three.
+            $distinct[(string) $productId] = true;
+            if (count($ids) < self::MAX_LINES && !in_array((string) $productId, $ids, true)) {
+                $ids[] = (string) $productId;
+            }
+            if (count($items) >= self::MAX_LINES) {
+                continue;
+            }
+            $variantId = isset($line['variation_id']) ? (int) $line['variation_id'] : 0;
+            $price = isset($line['price']) && $line['price'] !== '' && is_numeric($line['price']) ? round((float) $line['price'], 2) : null;
+            $item = array(
+                'product_id' => (string) $productId,
+                'name' => self::line_text(isset($line['name']) ? $line['name'] : null),
+                'price' => $price,
+                'quantity' => $quantity,
+                'variant_id' => $variantId > 0 ? (string) $variantId : null,
+                'sku' => self::line_text(isset($line['sku']) ? $line['sku'] : null),
+            );
+            $items[] = array_filter($item, function ($v) {
+                return $v !== null;
+            });
+        }
+        $out = array('items' => $items, 'product_ids' => $ids, 'itemCount' => $count);
+        if ($lineCount > count($items) || count($distinct) > count($ids)) {
+            $out['items_truncated'] = true;
+        }
+
+        return $out;
+    }
+
+    /**
+     * A line's text value, trimmed and cut to 200 characters (Joryio's own
+     * limit per item value), or null when empty.
+     */
+    private static function line_text($v) {
+        if (!is_string($v) && !is_int($v) && !is_float($v)) {
+            return null;
+        }
+        $s = trim((string) $v);
+        if ($s === '') {
+            return null;
+        }
+
+        return function_exists('mb_substr') ? mb_substr($s, 0, 200) : substr($s, 0, 200);
     }
 }
