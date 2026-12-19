@@ -3,7 +3,7 @@
  * Plugin Name: Joryio - Marketing Automation for WooCommerce
  * Plugin URI: https://docs.joryio.com/user-guide/ecommerce/woocommerce-integration
  * Description: Connect your WordPress site or WooCommerce store to Joryio for marketing automation, website forms (Contact Form 7, Elementor), abandoned cart recovery, and customer engagement.
- * Version: 1.6.50
+ * Version: 1.6.51
  * Author: Joryio
  * Author URI: https://www.joryio.com
  * License: GPLv2 or later
@@ -38,7 +38,7 @@ if (class_exists('Joryio') || function_exists('joryio')) {
 }
 
 // Plugin constants
-define('JORYIO_VERSION', '1.6.50');
+define('JORYIO_VERSION', '1.6.51');
 define('JORYIO_PLUGIN_FILE', __FILE__);
 define('JORYIO_PLUGIN_DIR', plugin_dir_path(__FILE__));
 define('JORYIO_PLUGIN_URL', plugin_dir_url(__FILE__));

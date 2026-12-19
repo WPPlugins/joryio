@@ -57,6 +57,9 @@ class Joryio_Page_Edits_Buffer {
     /** @var array Placement slot fills for the current page (1.6.48, D466), once decided. */
     private $fills = array();
 
+    /** @var array Reserved heights of the site's placements (D807), once decided. */
+    private $heights = array();
+
     public function __construct() {
         add_action('template_redirect', array($this, 'maybe_start'), 99999);
     }
@@ -77,7 +80,7 @@ class Joryio_Page_Edits_Buffer {
     }
 
     /** What to write into one page: nothing. */
-    const NOTHING = array('experiences' => array(), 'fills' => array());
+    const NOTHING = array('experiences' => array(), 'fills' => array(), 'heights' => array());
 
     /**
      * What to write into one page: the page edits and (1.6.48, D466) the
@@ -91,7 +94,7 @@ class Joryio_Page_Edits_Buffer {
      * @param callable $set   function (string $key, mixed $value, int $seconds): void
      * @param callable $fetch function (string $url, float $timeout): array{status: int, body: string}|null
      * @param int|null $content_version see cache_key()
-     * @return array {experiences: array, fills: array} (both empty = write nothing)
+     * @return array {experiences: array, fills: array, heights: array} (all empty = write nothing)
      */
     public static function answer_for($api_base, $sdk_key, $page_url, $get, $set, $fetch, $content_version = null) {
         $C = 'Joryio_Server_Page_Edits';
@@ -107,7 +110,8 @@ class Joryio_Page_Edits_Buffer {
         $page_cache_key = self::cache_key($sdk_key, $page_key, $content_version);
         $cached = $get($page_cache_key);
         if (is_array($cached) && isset($cached['experiences'], $cached['fills']) && is_array($cached['experiences']) && is_array($cached['fills'])) {
-            return array('experiences' => $cached['experiences'], 'fills' => $cached['fills']);
+            // A plan kept by an older version has no heights: none until it expires.
+            return array('experiences' => $cached['experiences'], 'fills' => $cached['fills'], 'heights' => isset($cached['heights']) && is_array($cached['heights']) ? $cached['heights'] : array());
         }
         $response = $fetch($url, $C::TIMEOUT_SECONDS);
         $answer = is_array($response) && isset($response['status'], $response['body']) && (int) $response['status'] === 200
@@ -121,7 +125,7 @@ class Joryio_Page_Edits_Buffer {
             $set($site_key, $answer['enabled'] ? 'inactive' : 'off', $answer['ttl']);
             return self::NOTHING;
         }
-        $plan = array('experiences' => $answer['experiences'], 'fills' => $answer['fills']);
+        $plan = array('experiences' => $answer['experiences'], 'fills' => $answer['fills'], 'heights' => $answer['heights']);
         $set($page_cache_key, $plan, $answer['ttl']);
         return $plan;
     }
@@ -142,7 +146,7 @@ class Joryio_Page_Edits_Buffer {
      * @param callable $set
      * @param callable $fetch
      * @param int|null $content_version see cache_key()
-     * @return array {experiences: array, fills: array} (both empty = no buffer, the page goes out untouched)
+     * @return array {experiences: array, fills: array, heights: array} (all empty = no buffer, the page goes out untouched)
      */
     public static function plan_for_page($server_off, $allow_html, $api_base, $sdk_key, $page_url, $get, $set, $fetch, $content_version = null) {
         if (!Joryio_Server_Page_Edits::runs_on_server($server_off)) {
@@ -226,13 +230,41 @@ class Joryio_Page_Edits_Buffer {
             );
             $this->experiences = $plan['experiences'];
             $this->fills = $plan['fills'];
+            $this->heights = $plan['heights'];
+            if ($this->heights) {
+                // D807: through WordPress's style API (WordPress.org: no hand-written style
+                // element), so a CSP plugin can treat it like any inline style.
+                add_action('wp_enqueue_scripts', array($this, 'enqueue_reserved_heights'));
+            }
             if ($this->experiences || $this->fills) {
                 ob_start(array($this, 'apply_to_page'));
             }
         } catch (\Throwable $e) {
             $this->experiences = array();
             $this->fills = array();
+            $this->heights = array();
         }
+    }
+
+    /** The style handle of the reserved heights (D807): WordPress prints it with the id joryio-placement-heights-inline-css. */
+    const HEIGHTS_STYLE_HANDLE = 'joryio-placement-heights';
+
+    /**
+     * D807: the reserved heights of the site's placements, as one inline style in the page head.
+     * Unlike the Magento and PrestaShop core path (only the placements with a slot on the page,
+     * written into the HTML), WordPress gets the rules of every placement in the answer: the
+     * style is enqueued before the page is rendered, when its slots are not known yet. Each
+     * rule is byte for byte the same (Joryio_Server_Page_Edits::reserved_height_css); a rule
+     * whose placement has no slot on the page matches nothing.
+     */
+    public function enqueue_reserved_heights() {
+        $css = Joryio_Server_Page_Edits::reserved_heights_css($this->heights);
+        if ($css === '') {
+            return;
+        }
+        wp_register_style(self::HEIGHTS_STYLE_HANDLE, false, array(), JORYIO_VERSION);
+        wp_enqueue_style(self::HEIGHTS_STYLE_HANDLE);
+        wp_add_inline_style(self::HEIGHTS_STYLE_HANDLE, $css);
     }
 
     /**

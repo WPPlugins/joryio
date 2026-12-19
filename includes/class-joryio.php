@@ -135,6 +135,13 @@ final class Joryio {
     public $forms;
 
     /**
+     * AI visits: AI agents' fetches of the site's pages, counted and sent (1.6.51)
+     *
+     * @var Joryio_Ai_Visits_Recorder
+     */
+    public $ai_visits;
+
+    /**
      * Get singleton instance
      *
      * @return Joryio
@@ -186,6 +193,8 @@ final class Joryio {
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-page-cache-sync.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-forms-payload.php';
         require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-forms.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-ai-visits.php';
+        require_once JORYIO_PLUGIN_DIR . 'includes/class-joryio-ai-visits-recorder.php';
     }
 
     /**
@@ -389,8 +398,13 @@ final class Joryio {
         // 1.6.48 (D468): clear the page cache when what Joryio applies on the
         // server changes - Joryio's signed push, and a 15-minute check.
         $this->page_cache_sync = new Joryio_Page_Cache_Sync();
+        // Before `init`: a cache plugin that reads its purge events then (Proxy Cache Purge).
+        Joryio_Page_Cache::register_hooks();
         // Contact Form 7 and Elementor Pro forms (any site).
         $this->forms = new Joryio_Forms();
+        // 1.6.51: AI agents' fetches of front-end pages, counted on the
+        // server (they run no JavaScript) and sent every 15 minutes (any site).
+        $this->ai_visits = new Joryio_Ai_Visits_Recorder();
 
         // Connected without WooCommerce, and WooCommerce is active now: the
         // store needs a reconnect to sync (REST keys are created on connect).
@@ -447,6 +461,8 @@ final class Joryio {
         Joryio_Page_Cache_Sync::unschedule();
         // 1.6.49: the queue's flush; rows stay and are delivered after reactivation.
         wp_clear_scheduled_hook(Joryio_Event_Delivery::FLUSH_HOOK);
+        // 1.6.51: the AI visits send; the counts stay and are sent after reactivation (or expire).
+        Joryio_Ai_Visits_Recorder::unschedule();
 
         // Flush rewrite rules (deactivation only).
         flush_rewrite_rules();
@@ -503,6 +519,8 @@ final class Joryio {
             $this->create_restore_links_table();
             // 1.6.49 (D190): the durable event queue (CREATE TABLE IF NOT EXISTS).
             Joryio_Event_Queue::create_table();
+            // 1.6.51: the AI visits buckets (CREATE TABLE IF NOT EXISTS).
+            Joryio_Ai_Visits_Recorder::create_table();
             update_option('joryio_db_version', JORYIO_VERSION);
         } catch (Exception $e) {
             $this->log('Carts table upgrade failed: ' . $e->getMessage(), 'error');
@@ -555,6 +573,7 @@ final class Joryio {
         dbDelta($sql);
         $this->create_restore_links_table();
         Joryio_Event_Queue::create_table();
+        Joryio_Ai_Visits_Recorder::create_table();
 
         // Store database version
         update_option('joryio_db_version', JORYIO_VERSION);
@@ -649,6 +668,8 @@ final class Joryio {
             Joryio_Web_Sdk::OPTION_IN_APP => true,
             Joryio_Web_Sdk::OPTION_ALLOW_HTML => true,
             Joryio_Web_Sdk::OPTION_WEB_PUSH => false,
+            // 1.6.51: "Record AI visits" - on.
+            Joryio_Ai_Visits_Recorder::OPTION_ENABLED => true,
         );
 
         foreach ($defaults as $key => $value) {

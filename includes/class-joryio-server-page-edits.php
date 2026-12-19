@@ -81,6 +81,23 @@ class Joryio_Server_Page_Edits {
     const FILL_KINDS = array('html', 'products');
     const MAX_FILLS = 20;
     const MAX_FILL_BYTES = 200000;
+    // Hex length of a fill's `rev` (backend SERVER_SLOT_FILLS.revLength), copied into the marker.
+    const FILL_REV_LENGTH = 16;
+
+    /**
+     * Reserved height (owner 2026-12-15, backend common/placements/placement-reserved-height.ts):
+     * the space a placement slot keeps while its content loads, from the placement's settings -
+     * the same for every visitor, so safe in a shared page cache. Written as one style element
+     * (id HEIGHTS_STYLE_ID, built by the platform's $style_tag) after <head> for every slot on the
+     * page, filled here or left to the browser; the web SDK sets
+     * COLLAPSED_ATTR on a slot that ends up empty, which the rule leaves out. Mobile = a viewport
+     * at most MOBILE_MAX_WIDTH_PX wide, the breakpoint placement content itself uses.
+     */
+    const HEIGHTS_STYLE_ID = 'joryio-placement-heights';
+    const COLLAPSED_ATTR = 'data-joryio-placement-collapsed';
+    const MOBILE_MAX_WIDTH_PX = 480;
+    const RESERVED_HEIGHT_MAX = 2000;
+    const MAX_HEIGHTS = 50;
 
     const OPERATIONS = array('replace_text', 'replace_image', 'replace_link', 'hide', 'insert_placement');
     // 'replace' ("Instead of it"): the element is hidden and the placeholder put right after it.
@@ -173,7 +190,7 @@ class Joryio_Server_Page_Edits {
      * an edit this class would not apply is dropped.
      *
      * @param string|null $body the response body
-     * @return array|null {enabled: bool, active: bool, ttl: int, experiences: array, fills: array}
+     * @return array|null {enabled: bool, active: bool, ttl: int, experiences: array, fills: array, heights: array}
      */
     public static function parse_answer($body) {
         $data = is_string($body) ? json_decode($body, true) : null;
@@ -222,7 +239,77 @@ class Joryio_Server_Page_Edits {
                 }
             }
         }
-        return array('enabled' => $enabled, 'active' => $active, 'ttl' => $ttl, 'experiences' => $experiences, 'fills' => $fills);
+        $heights = array();
+        if ($active && isset($data['reservedHeights']) && is_array($data['reservedHeights'])) {
+            $seen = array();
+            foreach (array_slice($data['reservedHeights'], 0, self::MAX_HEIGHTS) as $h) {
+                $h = self::trusted_height($h);
+                if ($h !== null && !isset($seen[$h['placementKey']])) {
+                    $seen[$h['placementKey']] = true;
+                    $heights[] = $h;
+                }
+            }
+        }
+        return array('enabled' => $enabled, 'active' => $active, 'ttl' => $ttl, 'experiences' => $experiences, 'fills' => $fills, 'heights' => $heights);
+    }
+
+    /**
+     * One placement's reserved heights as this class writes them, or null: a placement key and
+     * at least one whole number 1-2000 (anything else is "none").
+     *
+     * @param mixed $h
+     * @return array|null {placementKey, desktop: int|null, mobile: int|null}
+     */
+    public static function trusted_height($h) {
+        if (!is_array($h) || !isset($h['placementKey']) || !is_string($h['placementKey']) || !preg_match('/^[a-z0-9][a-z0-9_]{0,63}$/', $h['placementKey'])) {
+            return null;
+        }
+        $desktop = self::height_or_null(isset($h['reservedHeightDesktop']) ? $h['reservedHeightDesktop'] : null);
+        $mobile = self::height_or_null(isset($h['reservedHeightMobile']) ? $h['reservedHeightMobile'] : null);
+        if ($desktop === null && $mobile === null) {
+            return null;
+        }
+        return array('placementKey' => $h['placementKey'], 'desktop' => $desktop, 'mobile' => $mobile);
+    }
+
+    private static function height_or_null($v) {
+        if (is_int($v) || (is_float($v) && floor($v) === $v)) {
+            $n = (int) $v;
+            return $n >= 1 && $n <= self::RESERVED_HEIGHT_MAX ? $n : null;
+        }
+        return null;
+    }
+
+    /**
+     * The CSS of one placement's reservation - byte for byte the backend's and the web SDK's
+     * placementReservedHeightCss. Empty when neither height is set.
+     *
+     * @param string   $key a trusted placement key
+     * @param int|null $desktop
+     * @param int|null $mobile
+     * @return string
+     */
+    public static function reserved_height_css($key, $desktop, $mobile) {
+        $sel = '[' . self::SLOT_ATTR . '="' . $key . '"]:not([' . self::COLLAPSED_ATTR . '])';
+        return ($desktop !== null ? '@media (min-width:' . (self::MOBILE_MAX_WIDTH_PX + 1) . 'px){' . $sel . '{min-height:' . $desktop . 'px}}' : '')
+            . ($mobile !== null ? '@media (max-width:' . self::MOBILE_MAX_WIDTH_PX . 'px){' . $sel . '{min-height:' . $mobile . 'px}}' : '');
+    }
+
+    /**
+     * The CSS of several placements' reservations, in the answer's order.
+     *
+     * @param array      $heights from parse_answer()
+     * @param array|null $keys placement key => true: only these (the slots on a page); null = all
+     * @return string
+     */
+    public static function reserved_heights_css(array $heights, $keys = null) {
+        $css = '';
+        foreach ($heights as $h) {
+            if ($keys === null || isset($keys[$h['placementKey']])) {
+                $css .= self::reserved_height_css($h['placementKey'], $h['desktop'], $h['mobile']);
+            }
+        }
+        return $css;
     }
 
     /**
@@ -233,7 +320,7 @@ class Joryio_Server_Page_Edits {
      * javascript: address, no srcdoc, at most one declarative shadow root.
      *
      * @param mixed $f
-     * @return array|null {placementKey, campaignId, variantId, kind, products, html}
+     * @return array|null {placementKey, campaignId, variantId, kind, products, html, rev?}
      */
     public static function trusted_fill($f) {
         if (!is_array($f) || !isset($f['placementKey'], $f['campaignId'], $f['kind'], $f['html']) || !is_string($f['placementKey']) || !is_string($f['campaignId']) || !is_string($f['html'])) {
@@ -259,6 +346,9 @@ class Joryio_Server_Page_Edits {
             }
             $products[] = $p;
         }
+        // What the fill was drawn from (backend serverFillRev): copied into the marker as-is, so the
+        // web SDK can tell a fill a page cache kept from before an edit. Anything else = none.
+        $rev = isset($f['rev']) && is_string($f['rev']) && preg_match('/^[a-f0-9]{' . self::FILL_REV_LENGTH . '}$/', $f['rev']) ? $f['rev'] : null;
         $html = $f['html'];
         $token = $key . ':' . $campaign . ':' . ($variant === null ? '' : $variant);
         $open = '<div class="joryio-placement" ' . 'data-joryio-placement-key="' . $key . '" ' . self::FILL_ATTR . '="' . self::esc($token) . '">';
@@ -276,7 +366,11 @@ class Joryio_Server_Page_Edits {
         if ($templates > 1 || $templates !== preg_match_all('#</template>#i', $html) || ($templates === 1 && strpos($html, '<template shadowrootmode="open">') === false)) {
             return null;
         }
-        return array('placementKey' => $key, 'campaignId' => $campaign, 'variantId' => $variant, 'kind' => $f['kind'], 'products' => $products, 'html' => $html);
+        $out = array('placementKey' => $key, 'campaignId' => $campaign, 'variantId' => $variant, 'kind' => $f['kind'], 'products' => $products, 'html' => $html);
+        if ($rev !== null) {
+            $out['rev'] = $rev;
+        }
+        return $out;
     }
 
     /**
@@ -360,16 +454,23 @@ class Joryio_Server_Page_Edits {
      * @param callable $marker_tag function (string $json, string $id): string - the platform's
      *                 JSON data block (type application/json) with that id; without it nothing is applied
      * @param array    $fills from parse_answer() / fills_for_site(): slots to fill (D466)
+     * @param array    $heights from parse_answer(): reserved heights (owner 2026-12-15), written for
+     *                 the slots on the page whether or not they are filled here
+     * @param callable|null $style_tag function (string $css, string $id): string - the platform's
+     *                 style element with that id; without it no height is written
      * @return array {html: string, applied: int, filled: int} - applied = edits that changed at least
      *               one element, filled = slot elements filled
      */
-    public static function apply($html, array $experiences, $marker_tag, array $fills = array()) {
+    public static function apply($html, array $experiences, $marker_tag, array $fills = array(), array $heights = array(), $style_tag = null) {
         $unchanged = array('html' => $html, 'applied' => 0, 'filled' => 0);
-        if ((!$experiences && !$fills) || !is_callable($marker_tag) || !is_string($html) || $html === '' || strlen($html) > self::MAX_HTML_BYTES) {
+        if (!is_callable($style_tag)) {
+            $heights = array();
+        }
+        if ((!$experiences && !$fills && !$heights) || !is_callable($marker_tag) || !is_string($html) || $html === '' || strlen($html) > self::MAX_HTML_BYTES) {
             return $unchanged;
         }
         // Already applied (a second output buffer, a cached page passed through again).
-        if (strpos($html, self::MARKER_ID) !== false || strpos($html, self::APPLIED_ATTR) !== false || strpos($html, self::FILLED_ATTR) !== false || strpos($html, self::FILL_ATTR) !== false) {
+        if (strpos($html, self::MARKER_ID) !== false || strpos($html, self::APPLIED_ATTR) !== false || strpos($html, self::FILLED_ATTR) !== false || strpos($html, self::FILL_ATTR) !== false || strpos($html, 'id="' . self::HEIGHTS_STYLE_ID . '"') !== false) {
             return $unchanged;
         }
         // Only a UTF-8 page: offsets are bytes, values are UTF-8.
@@ -389,6 +490,7 @@ class Joryio_Server_Page_Edits {
             'fills' => array(),     // placement key => fill (D466)
             'filled' => array(),    // placement key => true: written at least once
             'slot_attrs' => array(), // node index => [name => value]: a theme slot filled
+            'spot_keys' => array(),  // placement key => true: an inserted slot (insert_placement)
         );
         foreach ($fills as $f) {
             $plan['fills'][$f['placementKey']] = $f;
@@ -425,30 +527,60 @@ class Joryio_Server_Page_Edits {
         $applied_fills = array();
         foreach ($plan['fills'] as $key => $f) {
             if (isset($plan['filled'][$key])) {
-                $applied_fills[] = array('placementKey' => $key, 'campaignId' => $f['campaignId'], 'variantId' => $f['variantId'], 'products' => $f['products']);
+                $entry = array('placementKey' => $key, 'campaignId' => $f['campaignId'], 'variantId' => $f['variantId'], 'products' => $f['products']);
+                if (isset($f['rev']) && is_string($f['rev'])) {
+                    $entry['rev'] = $f['rev'];
+                }
+                $applied_fills[] = $entry;
             }
         }
-        if (!$applied_edits && !$applied_fills) {
+        // Reserved heights: for every placement with a slot on the page - the theme's, or one
+        // inserted above - filled here or left to the browser alike.
+        $css = '';
+        if ($heights) {
+            $on_page = $plan['spot_keys'];
+            foreach (self::select($doc, '[' . self::SLOT_ATTR . ']') as $i) {
+                $key = self::attr($doc['nodes'][$i], self::SLOT_ATTR);
+                if ($key !== null) {
+                    $on_page[$key] = true;
+                }
+            }
+            $css = self::reserved_heights_css($heights, $on_page);
+        }
+        if (!$applied_edits && !$applied_fills && $css === '') {
             return $unchanged;
         }
         $marker_at = self::marker_offset($doc);
         if ($marker_at === null) {
             return $unchanged;
         }
-        $splices = self::splices($doc, $plan, $html);
-        $marker = array('v' => self::MARKER_VERSION, 'experiences' => $applied_edits);
-        if ($applied_fills) {
-            $marker['fills'] = $applied_fills;
+        $splices = $applied_edits || $applied_fills ? self::splices($doc, $plan, $html) : array();
+        if ($applied_edits || $applied_fills) {
+            $marker = array('v' => self::MARKER_VERSION, 'experiences' => $applied_edits);
+            if ($applied_fills) {
+                $marker['fills'] = $applied_fills;
+            }
+            $json = json_encode($marker, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
+            if (!is_string($json)) {
+                return $unchanged;
+            }
+            $tag = call_user_func($marker_tag, $json, self::MARKER_ID);
+            if (!is_string($tag) || strpos($tag, self::MARKER_ID) === false || strpos($tag, $json) === false) {
+                return $unchanged;
+            }
+            $splices[] = array($marker_at, $marker_at, $tag, -1);
         }
-        $json = json_encode($marker, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES);
-        if (!is_string($json)) {
-            return $unchanged;
+        if ($css !== '') {
+            // Before the marker: plain CSS, nothing in it the page or the visitor wrote.
+            $style = call_user_func($style_tag, $css, self::HEIGHTS_STYLE_ID);
+            if (!is_string($style) || strpos($style, 'id="' . self::HEIGHTS_STYLE_ID . '"') === false || strpos($style, $css) === false) {
+                if (!$splices) {
+                    return $unchanged;
+                }
+            } else {
+                $splices[] = array($marker_at, $marker_at, $style, -2);
+            }
         }
-        $tag = call_user_func($marker_tag, $json, self::MARKER_ID);
-        if (!is_string($tag) || strpos($tag, self::MARKER_ID) === false || strpos($tag, $json) === false) {
-            return $unchanged;
-        }
-        $splices[] = array($marker_at, $marker_at, $tag, -1);
         usort($splices, array(__CLASS__, 'by_offset_desc'));
         $out = $html;
         foreach ($splices as $s) {
@@ -614,6 +746,7 @@ class Joryio_Server_Page_Edits {
                 // anchor last-in-first (insertAdjacentElement), then before / append in order.
                 $seq = count($plan['inserts']);
                 $plan['inserts'][] = array($at, $spot, $i, $pos === 'after' || $pos === 'replace' || $pos === 'prepend' ? 100000 - $seq : 200000 + $seq);
+                $plan['spot_keys'][$edit['placementKey']] = true;
                 return true;
         }
         return false;

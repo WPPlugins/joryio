@@ -178,6 +178,11 @@ class Joryio_Settings {
             'sanitize_callback' => array('Joryio_Visitor_Identity_Report', 'sanitize'),
             'default' => Joryio_Visitor_Identity_Report::DEFAULT_VALUE,
         ));
+        // 1.6.51: "Record AI visits" (on by default, any site).
+        register_setting($tracking, Joryio_Ai_Visits_Recorder::OPTION_ENABLED, array(
+            'sanitize_callback' => 'rest_sanitize_boolean',
+            'default' => true,
+        ));
 
         // Web SDK: in-app messages and web push (1.5.0). The default is applied
         // on read (Joryio_Web_Sdk::settings), so an upgraded install that never
@@ -612,6 +617,23 @@ class Joryio_Settings {
                     </label>
                     <p class="description">
                         <?php esc_html_e('Recognise visitors by the email they type at checkout or in a form. Turn off for strict identity: only signed-in customers are recognised; anyone can type someone else\'s email.', 'joryio'); ?>
+                    </p>
+                </td>
+            </tr>
+            <tr>
+                <th scope="row">
+                    <?php esc_html_e('Record AI visits', 'joryio'); ?>
+                </th>
+                <td>
+                    <label>
+                        <input type="checkbox"
+                               name="<?php echo esc_attr(Joryio_Ai_Visits_Recorder::OPTION_ENABLED); ?>"
+                               value="1"
+                               <?php checked(Joryio_Ai_Visits_Recorder::enabled(get_option(Joryio_Ai_Visits_Recorder::OPTION_ENABLED, true))); ?>>
+                        <?php esc_html_e('Count the pages AI assistants fetch from your site', 'joryio'); ?>
+                    </label>
+                    <p class="description">
+                        <?php esc_html_e('AI assistants (ChatGPT, Claude, Perplexity, Google, Meta AI and others) fetch your pages to answer their users, for search and for training. They run no JavaScript, so only your server sees them. The plugin counts their visits per day, assistant and page (and product) and sends the counts to Joryio every 15 minutes for the AI visits report - no IP address or other visitor data. A page served by a page cache before WordPress runs is not counted.', 'joryio'); ?>
                     </p>
                 </td>
             </tr>
